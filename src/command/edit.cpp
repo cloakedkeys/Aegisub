@@ -295,6 +295,28 @@ int normalize_pos(std::string const& text, int pos) {
 	return plain_len;
 }
 
+/// Change a position in the active line to the same position in another one,
+/// which can have different tags or be shorter
+void move_pos_to_line(std::string const& text, int &pos, int &norm_pos) {
+	const int size = text.size();
+	bool in_block = false;
+
+	for (pos = 0; pos < size && norm_pos > 0; ++pos) {
+		if (text[pos] == '{')
+			in_block = true;
+		if (!in_block)
+			--norm_pos;
+		if (text[pos] == '}' && in_block)
+			in_block = false;
+	}
+
+	// Don't split characters of more than one byte
+	while (pos > 0 && pos < size && (text[pos] & 0xC0) == 0x80)
+		--pos;
+
+	norm_pos = normalize_pos(text, pos);
+}
+
 template<typename Func>
 void update_lines(const agi::Context *c, wxString const& undo_msg, Func&& f) {
 	const auto active_line = c->selectionController->GetActiveLine();
@@ -305,9 +327,15 @@ void update_lines(const agi::Context *c, wxString const& undo_msg, Func&& f) {
 	int active_sel_shift = 0;
 
 	for (const auto line : c->selectionController->GetSelectedSet()) {
-		int shift = f(line, sel_start, sel_end, norm_sel_start, norm_sel_end);
-		if (line == active_line)
-			active_sel_shift = shift;
+		if (line == active_line) {
+			active_sel_shift = f(line, sel_start, sel_end, norm_sel_start, norm_sel_end);
+			continue;
+		}
+
+		int start = sel_start, end = sel_end, norm_start = norm_sel_start, norm_end = norm_sel_end;
+		move_pos_to_line(line->Text, start, norm_start);
+		move_pos_to_line(line->Text, end, norm_end);
+		f(line, start, end, norm_start, norm_end);
 	}
 
 	auto const& sel = c->selectionController->GetSelectedSet();
@@ -341,14 +369,23 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), con
 	const int norm_sel_start = normalize_pos(active_line->Text, sel_start);
 
 	auto const& sel = c->selectionController->GetSelectedSet();
-	using line_info = std::pair<agi::Color, parsed_line>;
+	struct line_info {
+		agi::Color color;
+		parsed_line parsed;
+		int sel_start;
+		int norm_sel_start;
+	};
 	std::vector<line_info> lines;
 	for (auto line : sel) {
 		AssStyle const* const style = c->ass->GetStyle(line->Style);
 		agi::Color color = (style ? style->*field : AssStyle().*field);
 
+		int line_start = sel_start, line_norm_start = norm_sel_start;
+		if (line != active_line)
+			move_pos_to_line(line->Text, line_start, line_norm_start);
+
 		parsed_line parsed(line);
-		int blockn = parsed.block_at_pos(norm_sel_start);
+		int blockn = parsed.block_at_pos(line_norm_start);
 
 		int a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
 		color = parsed.get_value(blockn, color, tag, alt);
@@ -357,20 +394,20 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), con
 		if (line == active_line)
 			initial_color = color;
 
-		lines.emplace_back(color, std::move(parsed));
+		lines.push_back({color, std::move(parsed), line_start, line_norm_start});
 	}
 
 	int active_shift = 0;
 	int commit_id = -1;
 	bool ok = GetColorFromUser(c->parent, initial_color, true, [&](agi::Color new_color) {
 		for (auto& line : lines) {
-			int shift = line.second.set_tag(tag, new_color.GetAssOverrideFormatted(), norm_sel_start, sel_start);
-			if (new_color.a != line.first.a) {
-				shift += line.second.set_tag(alpha, agi::format("&H%02X&", (int)new_color.a), norm_sel_start, sel_start + shift);
-				line.first.a = new_color.a;
+			int shift = line.parsed.set_tag(tag, new_color.GetAssOverrideFormatted(), line.norm_sel_start, line.sel_start);
+			if (new_color.a != line.color.a) {
+				shift += line.parsed.set_tag(alpha, agi::format("&H%02X&", (int)new_color.a), line.norm_sel_start, line.sel_start + shift);
+				line.color.a = new_color.a;
 			}
 
-			if (line.second.line == active_line)
+			if (line.parsed.line == active_line)
 				active_shift = shift;
 		}
 
