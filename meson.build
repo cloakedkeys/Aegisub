@@ -7,6 +7,10 @@ project('Aegisub', ['c', 'cpp'],
             'buildtype=debugoptimized',
             'b_ndebug=if-release',
 
+            # The libass of the system doesn't have ASS_Compositor
+            'force_fallback_for=libass',
+            'libass:default_library=static',
+
             'harfbuzz:icu=disabled',
             'ffmpeg:libdav1d=enabled',
             # ffms2 only demuxes and decodes local files
@@ -149,6 +153,9 @@ libass_dep = dependency('libass', version: '>=0.9.7',
                             'freetype2:png=disabled',
                             'harfbuzz:png=disabled',
                         ])
+if libass_dep.type_name() != 'internal' and not cc.has_function('ass_compositor_new', dependencies: libass_dep)
+    error('This libass has no ASS_Compositor. Add libass to --force-fallback-for to use the one from subprojects/libass.wrap.')
+endif
 deps += libass_dep
 
 boost_static = meson.version().version_compare('>=0.63.0') and get_option('prefer_static')    # boost dependencies do not respect prefer_static https://github.com/mesonbuild/meson/issues/15458

@@ -33,6 +33,7 @@ tests_src = [
     'tests/karaoke_matcher.cpp',
     'tests/keyframe.cpp',
     'tests/language_match.cpp',
+    'tests/libass.cpp',
     'tests/line_iterator.cpp',
     'tests/line_wrap.cpp',
     'tests/lua_lfs.cpp',
