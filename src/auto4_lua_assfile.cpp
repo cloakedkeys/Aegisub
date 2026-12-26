@@ -746,49 +746,52 @@ namespace Automation4 {
 
 	std::vector<AssEntry *> LuaAssFile::ProcessingComplete(wxString const& undo_description)
 	{
-		// Compare with these at each undo point, as the script doesn't notice removed colors
-		auto const old_info = ass->Info;
-		auto const old_styles = agi::ass::HasColor16(old_info) ? get_styles(ass->Styles) : std::vector<const AssStyle *>();
-		bool has_removed_colors = false;
+		// Most calls don't change anything, e.g. to check whether a macro can be used
+		if (!pending_commits.empty() || modification_type) {
+			// Compare with these at each undo point, as the script doesn't notice removed colors
+			auto const old_info = ass->Info;
+			auto const old_styles = agi::ass::HasColor16(old_info) ? get_styles(ass->Styles) : std::vector<const AssStyle *>();
+			bool has_removed_colors = false;
 
-		/// @return Type of the commit for these changes
-		auto apply_lines = [&](std::vector<AssEntry *> const& lines, int type) {
-			// Lines of the script info section are null until the script changes one of
-			// them, which could also be after this undo point. Then the old ones stay.
-			if (std::find(lines.begin(), lines.end(), nullptr) == lines.end())
-				ass->Info.clear();
-			else
-				ass->Info = old_info;
-			ass->Styles.clear();
-			ass->Events.clear();
+			/// @return Type of the commit for these changes
+			auto apply_lines = [&](std::vector<AssEntry *> const& lines, int type) {
+				// Lines of the script info section are null until the script changes one of
+				// them, which could also be after this undo point. Then the old ones stay.
+				if (std::find(lines.begin(), lines.end(), nullptr) == lines.end())
+					ass->Info.clear();
+				else
+					ass->Info = old_info;
+				ass->Styles.clear();
+				ass->Events.clear();
 
-			for (auto line : lines) {
-				if (!line) continue;
-				switch (line->Group()) {
-					case AssEntryGroup::INFO:     ass->Info.push_back(*static_cast<AssInfo *>(line)); break;
-					case AssEntryGroup::STYLE:    ass->Styles.push_back(*static_cast<AssStyle *>(line)); break;
-					case AssEntryGroup::DIALOGUE: ass->Events.push_back(*static_cast<AssDialogue *>(line)); break;
-					default: break;
+				for (auto line : lines) {
+					if (!line) continue;
+					switch (line->Group()) {
+						case AssEntryGroup::INFO:     ass->Info.push_back(*static_cast<AssInfo *>(line)); break;
+						case AssEntryGroup::STYLE:    ass->Styles.push_back(*static_cast<AssStyle *>(line)); break;
+						case AssEntryGroup::DIALOGUE: ass->Events.push_back(*static_cast<AssDialogue *>(line)); break;
+						default: break;
+					}
 				}
+
+				// They could also be back again, if the script restored a style
+				if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
+				has_removed_colors = remove_outdated_colors(old_info, old_styles, *ass);
+				if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
+				return type;
+			};
+			// Apply any pending commits
+			for (auto const& pc : pending_commits) {
+				int const type = apply_lines(pc.lines, pc.modification_type);
+				ass->Commit(pc.mesage, type);
 			}
 
-			// They could also be back again, if the script restored a style
-			if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
-			has_removed_colors = remove_outdated_colors(old_info, old_styles, *ass);
-			if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
-			return type;
-		};
-		// Apply any pending commits
-		for (auto const& pc : pending_commits) {
-			int const type = apply_lines(pc.lines, pc.modification_type);
-			ass->Commit(pc.mesage, type);
+			// Commit any changes after the last undo point was set
+			if (modification_type)
+				modification_type = apply_lines(lines, modification_type);
+			if (modification_type && can_set_undo && !undo_description.empty())
+				ass->Commit(undo_description, modification_type);
 		}
-
-		// Commit any changes after the last undo point was set
-		if (modification_type)
-			modification_type = apply_lines(lines, modification_type);
-		if (modification_type && can_set_undo && !undo_description.empty())
-			ass->Commit(undo_description, modification_type);
 
 		lines_to_delete.clear();
 
