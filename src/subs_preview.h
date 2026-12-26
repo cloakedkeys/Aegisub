@@ -34,9 +34,12 @@
 
 #pragma once
 
+#include "ass_info.h"
+
 #include <libaegisub/color.h>
 
 #include <memory>
+#include <vector>
 #include <wx/window.h>
 #include <wx/bitmap.h>
 
@@ -75,7 +78,8 @@ class SubtitlesPreview final : public wxWindow {
 
 public:
 	/// Set the style to use
-	void SetStyle(AssStyle const& style);
+	/// @param info Headers with the colors of the script, and the properties of "Default" for this style
+	void SetStyle(AssStyle const& new_style, std::vector<AssInfo> const& info = {});
 	/// Set the text to display
 	void SetText(std::string const& text);
 	/// Set the background color
