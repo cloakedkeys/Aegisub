@@ -15,9 +15,13 @@
 // Aegisub Project https://aegisub.org/
 
 #include <main.h>
+#include <util.h>
 
 #include <ass/ass.h>
 
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 // Aegisub needs the fork from subprojects/libass.wrap
@@ -47,6 +51,54 @@ TEST(lagi_libass, hdr_script) {
 	for (float component : color)
 		EXPECT_NEAR(1, component, 0.001);
 
+	ass_free_track(track);
+	ass_compositor_free(compositor);
+	ass_renderer_done(renderer);
+	ass_library_done(library);
+}
+
+// The emoji fonts of macOS and many Linux distributions consist of PNG images.
+// Without libpng, FreeType can't load any of these glyphs.
+TEST(lagi_libass, png_fonts) {
+	// compare/test/color/sbix.ttf of libass
+	std::ifstream file(util::test_data_dir() / "fonts" / "sbix.ttf", std::ios::binary);
+	std::string font((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	ASSERT_FALSE(font.empty());
+
+	ASS_Library *library = ass_library_init();
+	ASSERT_NE(nullptr, library);
+	ass_set_message_cb(library, [](int, const char *, va_list, void *) { }, nullptr);
+	ass_add_font(library, "sbix.ttf", font.data(), font.size());
+	ASS_Renderer *renderer = ass_renderer_init(library);
+	ASSERT_NE(nullptr, renderer);
+	ass_set_frame_size(renderer, 100, 100);
+	ass_set_storage_size(renderer, 100, 100);
+	ass_set_fonts(renderer, nullptr, nullptr, ASS_FONTPROVIDER_NONE, nullptr, 0);
+	ASS_Compositor *compositor = ass_compositor_new(renderer, ASS_PIXFMT_RGBA8);
+	ASSERT_NE(nullptr, compositor);
+
+	std::string script = "[Script Info]\nPlayResX: 100\nPlayResY: 100\n[V4+ Styles]\n"
+		"Format: Name, Fontname, Fontsize, PrimaryColour, Alignment\n"
+		"Style: Default,Test SBIX,80,&H00FFFFFF,7\n[Events]\n"
+		"Format: Layer, Start, End, Style, Text\n"
+		"Dialogue: 0,0:00:00.00,0:00:01.00,Default,\xF0\x9F\x98\x80\n";
+	ASS_Track *track = ass_read_memory(library, script.data(), script.size(), nullptr);
+	ASSERT_NE(nullptr, track);
+	ASSERT_EQ(0, ass_track_set_feature(track, ASS_FEATURE_COLOR_GLYPHS, 1));
+
+	int colored = 0;
+	ASS_Frame const *frame = ass_compositor_render(compositor, track, 0, nullptr);
+	ASSERT_NE(nullptr, frame);
+	for (ASS_Region const *region = frame->regions; region; region = region->next) {
+		auto row = static_cast<unsigned char const *>(region->bitmap);
+		for (int y = 0; y < region->h; ++y, row += region->stride) {
+			for (int x = 0; x < region->w; ++x)
+				colored += std::abs(row[4 * x] - row[4 * x + 2]) > 50;
+		}
+	}
+	EXPECT_LT(1000, colored);
+
+	ass_frame_unref(frame);
 	ass_free_track(track);
 	ass_compositor_free(compositor);
 	ass_renderer_done(renderer);

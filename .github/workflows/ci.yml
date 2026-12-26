@@ -54,7 +54,7 @@ jobs:
             buildtype: release
             args: >-
               -Ddefault_library=static
-              --force-fallback-for=libass,zlib,harfbuzz,freetype2,fribidi
+              --force-fallback-for=libass,zlib,libpng,harfbuzz,freetype2,fribidi
               -Dfallback_nasm=true
               -Dfreetype2:harfbuzz=disabled
               -Dharfbuzz:freetype=disabled
@@ -109,7 +109,7 @@ jobs:
               -Ddav1d:enable_tests=false
               -Ddav1d:enable_tools=false
               -Dzlib:tests=disabled
-              --force-fallback-for=boost,wxWidgets,libass,zlib,freetype2,fribidi,harfbuzz,ffms2,libavformat,libavcodec,libswscale,libavutil,libswresample,dav1d,hunspell,uchardet,icu-uc,icu-i18n,libcurl
+              --force-fallback-for=boost,wxWidgets,libass,zlib,libpng,freetype2,fribidi,harfbuzz,ffms2,libavformat,libavcodec,libswscale,libavutil,libswresample,dav1d,hunspell,uchardet,icu-uc,icu-i18n,libcurl
           - name: macOS arm64 Debug
             os: macos-15
             sccache-key: macos-arm64-clang
