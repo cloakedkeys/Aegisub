@@ -1329,18 +1329,23 @@ struct edit_color_match_role final : public Command {
 			if (result.converted) line->Text = text;
 			total.converted += result.converted;
 			total.limited += result.limited;
+			total.has_colors |= result.has_colors;
 			without_colors += !result.has_colors;
 		}
 		if (total.converted)
 			c->ass->Commit(_("convert colors"), AssFile::COMMIT_DIAG_TEXT, -1, sel.size() == 1 ? *sel.begin() : nullptr);
 
-		wxString message = total.converted
-			? fmt_plural(total.converted, "One color was converted.", "%d colors were converted.", total.converted)
-			: _("All colors already match the role of their lines.");
+		wxString message;
+		if (total.converted)
+			message = fmt_plural(total.converted, "One color was converted.", "%d colors were converted.", total.converted);
+		else if (total.has_colors)
+			message = _("All colors already match the role of their lines.");
 		if (total.limited)
 			message += " " + fmt_plural(total.limited, "One of them doesn't exist in SDR.", "%d of them don't exist in SDR.", total.limited);
-		if (without_colors)
-			message += " " + fmt_plural(without_colors, "One line only has the colors of its style.", "%d lines only have the colors of their styles.", without_colors);
+		if (without_colors) {
+			if (!message.empty()) message += " ";
+			message += fmt_plural(without_colors, "One line only has the colors of its style.", "%d lines only have the colors of their styles.", without_colors);
+		}
 		c->frame->StatusTimeout(message);
 	}
 };
