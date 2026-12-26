@@ -419,11 +419,14 @@ static bool is_same_property(std::string_view a, std::string_view b) {
 		if (name == "\\iclip") return "\\clip";
 		return name;
 	};
-	auto is_alpha = [](std::string_view name) {
-		return name == "\\1a" || name == "\\2a" || name == "\\3a" || name == "\\4a";
+	// Tags which set more than one thing at once
+	auto includes = [](std::string_view all, std::string_view name) {
+		if (all == "\\alpha") return name == "\\1a" || name == "\\2a" || name == "\\3a" || name == "\\4a";
+		if (all == "\\bord") return name == "\\xbord" || name == "\\ybord";
+		if (all == "\\shad") return name == "\\xshad" || name == "\\yshad";
+		return false;
 	};
-	return canonical(a) == canonical(b) ||
-		(a == "\\alpha" && is_alpha(b)) || (b == "\\alpha" && is_alpha(a));
+	return canonical(a) == canonical(b) || includes(a, b) || includes(b, a);
 }
 
 static bool is_animation_of(AssOverrideTag const& tag, std::string_view name) {
