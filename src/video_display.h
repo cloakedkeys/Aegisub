@@ -40,6 +40,7 @@
 #include "visual_tool_vector_clip.h"
 
 #include <memory>
+#include <optional>
 #include <typeinfo>
 #include <vector>
 #include <wx/glcanvas.h>
@@ -236,6 +237,9 @@ public:
 
 	/// Get the last seen position of the mouse in script coordinates
 	Vector2D GetMousePosition() const;
+
+	/// Get the pixel of the video at a position on the screen, if the video is visible there
+	std::optional<wxPoint> GetVideoPixel(wxPoint screen_position) const;
 
 	void SetTool(std::unique_ptr<VisualToolBase> new_tool);
 

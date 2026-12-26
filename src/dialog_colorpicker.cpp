@@ -27,22 +27,38 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
+#include "ass_file.h"
+#include "ass_info.h"
+#include "async_video_provider.h"
 #include "colorspace.h"
 #include "compat.h"
+#include "dialogs.h"
+#include "format.h"
 #include "help_button.h"
+#include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
 #include "persist_location.h"
+#include "project.h"
 #include "utils.h"
 #include "value_event.h"
+#include "video_controller.h"
+#include "video_display.h"
+#include "video_frame.h"
 #include "xdg_desktop_portal_utils.h"
 
+#include <libaegisub/ass/color_header.h>
+#include <libaegisub/hdr_picker.h>
 #include <libaegisub/log.h>
 #include <libaegisub/scoped_ptr.h>
+#include <libaegisub/split.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <wx/bitmap.h>
@@ -523,6 +539,38 @@ static wxBitmap make_slider(Func func) {
 	});
 }
 
+/// Make a slider for the transparency of a color
+static wxBitmap make_alpha_slider(agi::Color color) {
+	return make_slider_img([=](unsigned char *slid) {
+		static_assert(slider_width % alpha_box_size == 0, "Slider width must be a multiple of alpha box width");
+
+		for (int y = 0; y < 256; ++y) {
+			unsigned char inv_y = 0xFF - y;
+
+			unsigned char box_colors[] = {
+				static_cast<unsigned char>(0x66 - inv_y * 0x66 / 0xFF),
+				static_cast<unsigned char>(0x99 - inv_y * 0x99 / 0xFF)
+			};
+
+			if ((y / alpha_box_size) & 1)
+				std::swap(box_colors[0], box_colors[1]);
+
+			unsigned char colors[2][3];
+			for (int i = 0; i < 2; ++i) {
+				colors[i][0] = color.r * inv_y / 0xFF + box_colors[i];
+				colors[i][1] = color.g * inv_y / 0xFF + box_colors[i];
+				colors[i][2] = color.b * inv_y / 0xFF + box_colors[i];
+			}
+
+			for (int x = 0; x < slider_width; ++x) {
+				*slid++ = colors[x / alpha_box_size][0];
+				*slid++ = colors[x / alpha_box_size][1];
+				*slid++ = colors[x / alpha_box_size][2];
+			}
+		}
+	});
+}
+
 DialogColorPicker::DialogColorPicker(wxWindow *parent, agi::Color initial_color, std::function<void (agi::Color)> callback, bool alpha)
 : wxDialog(parent, -1, _("Select Color"))
 , callback(std::move(callback))
@@ -880,34 +928,7 @@ void DialogColorPicker::UpdateSpectrumDisplay() {
 	}
 	preview_box->SetBitmap(tempBmp);
 
-	alpha_slider_img = make_slider_img([this](unsigned char *slid) {
-		static_assert(slider_width % alpha_box_size == 0, "Slider width must be a multiple of alpha box width");
-
-		for (int y = 0; y < 256; ++y) {
-			unsigned char inv_y = 0xFF - y;
-
-			unsigned char box_colors[] = {
-				static_cast<unsigned char>(0x66 - inv_y * 0x66 / 0xFF),
-				static_cast<unsigned char>(0x99 - inv_y * 0x99 / 0xFF)
-			};
-
-			if ((y / alpha_box_size) & 1)
-				std::swap(box_colors[0], box_colors[1]);
-
-			unsigned char colors[2][3];
-			for (int i = 0; i < 2; ++i) {
-				colors[i][0] = cur_color.r * inv_y / 0xFF + box_colors[i];
-				colors[i][1] = cur_color.g * inv_y / 0xFF + box_colors[i];
-				colors[i][2] = cur_color.b * inv_y / 0xFF + box_colors[i];
-			}
-
-			for (int x = 0; x < slider_width; ++x) {
-				*slid++ = colors[x / alpha_box_size][0];
-				*slid++ = colors[x / alpha_box_size][1];
-				*slid++ = colors[x / alpha_box_size][2];
-			}
-		}
-	});
+	alpha_slider_img = make_alpha_slider(cur_color);
 	alpha_slider->SetBackground(&alpha_slider_img, true);
 
 	callback(cur_color);
@@ -1161,6 +1182,569 @@ void DialogColorPicker::OnOsDropperClick(wxCommandEvent&) {
 
 #endif // WITH_LIBPORTAL
 
+/// Icon which is dragged or clicked to choose something on the screen
+class EyedropperIcon final : public wxStaticBitmap {
+	/// The icon is blank while it's used
+	wxBitmapBundle bitmap;
+	wxPoint grab_point;
+	/// Was it clicked instead of dragged? It's used until the next click then.
+	bool is_grabbed = false;
+
+	std::function<void (wxPoint)> on_move;
+	std::function<void ()> on_release;
+
+	void Reset() {
+		is_grabbed = false;
+		SetCursor(wxNullCursor);
+		SetBitmap(bitmap);
+	}
+
+	void OnMouse(wxMouseEvent &evt) {
+		if (evt.LeftDown() && !HasCapture()) {
+#ifdef WIN32
+			SetCursor(wxCursor("eyedropper_cursor"));
+#else
+			SetCursor(*wxCROSS_CURSOR);
+#endif
+			SetBitmap(wxNullBitmap);
+			CaptureMouse();
+			grab_point = evt.GetPosition();
+			is_grabbed = false;
+			return;
+		}
+		if (!HasCapture()) return;
+
+		on_move(ClientToScreen(evt.GetPosition()));
+		if (!evt.LeftUp()) return;
+
+		wxPoint const distance = evt.GetPosition() - grab_point;
+		if (is_grabbed || abs(distance.x) + abs(distance.y) > 7) {
+			ReleaseMouse();
+			Reset();
+			on_release();
+		}
+		else
+			is_grabbed = true;
+	}
+
+	/// Some systems send the events to the dialog instead, see DialogColorPicker::OnMouse
+	void OnDialogMouse(wxMouseEvent &evt) {
+		if (!HasCapture()) {
+			evt.Skip();
+			return;
+		}
+		auto const window = static_cast<wxWindow *>(evt.GetEventObject());
+		wxPoint const position = ScreenToClient(window->ClientToScreen(evt.GetPosition()));
+		evt.m_x = position.x;
+		evt.m_y = position.y;
+		OnMouse(evt);
+	}
+
+public:
+	EyedropperIcon(wxDialog *dialog, std::function<void (wxPoint)> on_move, std::function<void ()> on_release)
+	: wxStaticBitmap(dialog, -1, GETBUNDLE(eyedropper_tool, 24), wxDefaultPosition, wxDefaultSize, wxRAISED_BORDER)
+	, bitmap(GETBUNDLE(eyedropper_tool, 24))
+	, on_move(std::move(on_move))
+	, on_release(std::move(on_release))
+	{
+		for (auto type : {wxEVT_MOTION, wxEVT_LEFT_DOWN, wxEVT_LEFT_UP}) {
+			Bind(type, &EyedropperIcon::OnMouse, this);
+			dialog->Bind(type, &EyedropperIcon::OnDialogMouse, this);
+		}
+		Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) { Reset(); });
+	}
+
+	~EyedropperIcon() {
+		if (HasCapture()) ReleaseMouse();
+	}
+};
+
+/// Shows the pixels around the eyedropper, and lets the user choose another one
+class EyedropperPixels final : public wxControl {
+public:
+	static constexpr int size = 7;
+
+private:
+	static constexpr int magnification = 8;
+	std::array<agi::Color, size * size> colors;
+	wxPoint selected{size / 2, size / 2};
+	std::function<void (wxPoint)> on_select;
+
+	void OnPaint(wxPaintEvent &) {
+		wxAutoBufferedPaintDC dc(this);
+		dc.SetPen(*wxTRANSPARENT_PEN);
+		for (int y = 0; y < size; ++y) {
+			for (int x = 0; x < size; ++x) {
+				dc.SetBrush(wxBrush(to_wx(colors[y * size + x])));
+				dc.DrawRectangle(x * magnification, y * magnification, magnification, magnification);
+			}
+		}
+		dc.SetBrush(*wxTRANSPARENT_BRUSH);
+		dc.SetPen(*wxBLACK_PEN);
+		dc.DrawRectangle(selected.x * magnification - 1, selected.y * magnification - 1, magnification + 2, magnification + 2);
+		dc.SetPen(*wxWHITE_PEN);
+		dc.DrawRectangle(selected.x * magnification, selected.y * magnification, magnification, magnification);
+	}
+
+	void OnClick(wxMouseEvent &evt) {
+		wxPoint const pixel(evt.GetX() / magnification, evt.GetY() / magnification);
+		if (evt.GetX() < 0 || evt.GetY() < 0 || pixel.x >= size || pixel.y >= size) return;
+		selected = pixel;
+		Refresh(false);
+		on_select(pixel - wxPoint(size / 2, size / 2));
+	}
+
+	bool AcceptsFocusFromKeyboard() const override { return false; }
+
+public:
+	/// @param on_select Called with the distance from the pixel in the middle
+	EyedropperPixels(wxWindow *parent, std::function<void (wxPoint)> on_select)
+	: wxControl(parent, -1, wxDefaultPosition, wxDefaultSize, STATIC_BORDER_FLAG)
+	, on_select(std::move(on_select))
+	{
+		colors.fill(agi::Color(255, 255, 255));
+		SetClientSize(size * magnification, size * magnification);
+		SetMinSize(GetSize());
+		SetMaxSize(GetSize());
+		SetCursor(*wxCROSS_CURSOR);
+		SetBackgroundStyle(wxBG_STYLE_PAINT);
+		Bind(wxEVT_PAINT, &EyedropperPixels::OnPaint, this);
+		Bind(wxEVT_LEFT_DOWN, &EyedropperPixels::OnClick, this);
+	}
+
+	/// Show other pixels, and select the one in the middle
+	void SetPixels(std::array<agi::Color, size * size> const& new_colors) {
+		colors = new_colors;
+		selected = {size / 2, size / 2};
+		Refresh(false);
+	}
+
+	wxPoint GetSelected() const { return selected - wxPoint(size / 2, size / 2); }
+};
+
+/// Color picker for signs in scripts for HDR. All colors are in the color space of
+/// the script, and shown with tone mapping.
+class DialogHDRColorPicker final : public wxDialog {
+	const agi::Context *c;
+	std::function<void (agi::Color16, unsigned char)> callback;
+	std::unique_ptr<PersistLocation> persist;
+
+	/// Color space of the script
+	int primaries, transfer;
+	/// Luminance of white in SDR
+	double white;
+	/// Luminance of the brightest color of the video, or 0 if unknown
+	double video_peak = 0;
+	agi::hdr::PickerModel model;
+	std::unique_ptr<agi::hdr::ToneMapper> mapper;
+
+	agi::Color16 const original;
+	/// The exact color. It's never calculated from the position if it was entered or picked.
+	agi::Color16 color;
+	agi::hdr::PickerColor position;
+	unsigned char alpha;
+	/// Did the picked color exist in the color space of the script?
+	bool color_fits = true;
+
+	ColorPickerSpectrum *area; ///< Hue and saturation
+	ColorPickerSpectrum *brightness_slider;
+	ColorPickerSpectrum *alpha_slider;
+	wxBitmap area_image, brightness_image, alpha_image;
+	/// Brightness of the current image of the area
+	double area_brightness = -1;
+
+	wxSpinCtrlDouble *brightness_input;
+	wxSpinCtrlDouble *hue_input;
+	wxSpinCtrlDouble *saturation_input;
+	wxSpinCtrl *alpha_input;
+	wxTextCtrl *ass_input;
+	wxStaticText *color8_text;
+	wxStaticText *range_text;
+	wxStaticText *note_text;
+	wxStaticBitmap *preview_box; ///< Original and new color
+
+	EyedropperIcon *eyedropper;
+	EyedropperPixels *eyedropper_pixels;
+	wxChoice *eyedropper_size;
+
+	/// Something the eyedropper can choose colors from
+	struct EyedropperSource {
+		/// R, G and B with 16 bits
+		std::vector<uint16_t> rgb;
+		int width = 0, height = 0;
+		agi::hdr::ColorConverter converter;
+	};
+	EyedropperSource video, screen;
+	/// The one which was used last, and the pixel in the middle
+	const EyedropperSource *source = nullptr;
+	wxPoint source_pixel;
+
+	/// Get a color as it looks in SDR
+	agi::Color GetSDR(agi::Color16 hdr) const {
+		uint16_t const rgb[] = {hdr.r, hdr.g, hdr.b};
+		uint8_t bgr0[4];
+		mapper->Convert(rgb, bgr0, 1);
+		return {bgr0[2], bgr0[1], bgr0[0]};
+	}
+
+	/// Use exactly this color
+	void SetColor(agi::Color16 new_color, bool fits, wxWindow *changed_control);
+	/// Use the color for a position in the window
+	void SetPosition(agi::hdr::PickerColor const& new_position, wxWindow *changed_control);
+	/// Update everything apart from the control changed by the user
+	void UpdateControls(wxWindow *changed_control);
+	void UpdateImages();
+	void SetAlpha(unsigned char new_alpha, wxWindow *changed_control);
+	void SetNote(wxString const& note);
+
+	bool LoadVideo();
+	void MoveEyedropper(wxPoint screen_position);
+	/// Choose the color at a distance from the pixel in the middle
+	void PickColor(wxPoint distance);
+
+public:
+	DialogHDRColorPicker(wxWindow *parent, const agi::Context *c, agi::Color16 original, unsigned char alpha, std::function<void (agi::Color16, unsigned char)> callback);
+};
+
+DialogHDRColorPicker::DialogHDRColorPicker(wxWindow *parent, const agi::Context *c, agi::Color16 original, unsigned char alpha, std::function<void (agi::Color16, unsigned char)> callback)
+: wxDialog(parent, -1, _("Select HDR Color"))
+, c(c)
+, callback(std::move(callback))
+, primaries(agi::ass::GetPrimariesCode(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Primaries), agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Transfer)))
+, transfer(agi::ass::GetTransferCode(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Transfer)))
+, white(agi::ass::GetReferenceWhite(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::ReferenceWhite)))
+, model(primaries, transfer)
+, original(original)
+, alpha(alpha)
+{
+	if (auto provider = c->project->VideoProvider(); provider && provider->GetColorInfo().IsSupported())
+		video_peak = provider->GetColorInfo().peak;
+	// The same as for the preview on the video
+	agi::hdr::ColorInfo info;
+	info.primaries = primaries;
+	info.transfer = transfer;
+	info.peak = video_peak;
+	mapper = std::make_unique<agi::hdr::ToneMapper>(info);
+
+	auto color_sizer = new wxStaticBoxSizer(wxHORIZONTAL, this, _("Hue, saturation and brightness"));
+	wxWindow *color_box = color_sizer->GetStaticBox();
+	area = new ColorPickerSpectrum(color_box, PickerDirection::HorzVert, wxSize(256, 256));
+	brightness_slider = new ColorPickerSpectrum(color_box, PickerDirection::Vert, wxSize(slider_width, 256));
+	alpha_slider = new ColorPickerSpectrum(color_box, PickerDirection::Vert, wxSize(slider_width, 256));
+	wxString tooltip = _(L"Brightness. The lines are at white of SDR (203 cd/m\u00B2)");
+	tooltip += video_peak > 0 ? _(", and at the brightest possible color of the video.") : wxString(".");
+	brightness_slider->SetToolTip(tooltip);
+	alpha_slider->SetToolTip(_("Transparency"));
+	color_sizer->Add(area, wxSizerFlags().Border(wxALL, 3));
+	color_sizer->Add(brightness_slider, wxSizerFlags().Border(wxALL, 3));
+	color_sizer->Add(alpha_slider, wxSizerFlags().Border(wxALL, 3));
+
+	auto value_sizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Values"));
+	wxWindow *value_box = value_sizer->GetStaticBox();
+	auto make_input = [&](double max, int digits) {
+		auto input = new wxSpinCtrlDouble(value_box, -1, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, max, 0, 1);
+		input->SetDigits(digits);
+		return input;
+	};
+	brightness_input = make_input(model.GetMaxBrightness(), 2);
+	hue_input = make_input(360, 1);
+	saturation_input = make_input(100, 1);
+	alpha_input = new wxSpinCtrl(value_box, -1, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 0, 255);
+	ass_input = new wxTextCtrl(value_box, -1);
+	ass_input->SetMinSize(ass_input->GetSizeFromTextSize(ass_input->GetTextExtent("&HDDDDDDDDDDDD&").GetWidth()));
+	color8_text = new wxStaticText(value_box, -1, "&&HDDDDDD&&");
+	range_text = new wxStaticText(value_box, -1, "BT.2020");
+	brightness_input->SetToolTip(_(L"Luminance of the brightest component in cd/m\u00B2. White of SDR has 203."));
+	ass_input->SetToolTip(_("Color with 16 bits for each component: blue, green and red"));
+	color8_text->SetToolTip(_("Used by players which don't support colors with 16 bits"));
+	range_text->SetToolTip(_("The smallest color space with this color. Colors outside of BT.709 don't exist in SDR."));
+
+	auto grid = new wxFlexGridSizer(2, 5, 5);
+	grid->AddGrowableCol(1, 1);
+	auto add = [&](wxString const& label, wxWindow *control) {
+		grid->Add(new wxStaticText(value_box, -1, label), wxSizerFlags().CenterVertical());
+		grid->Add(control, wxSizerFlags().Expand());
+	};
+	add(_(L"Brightness (cd/m\u00B2):"), brightness_input);
+	add(_("Hue:"), hue_input);
+	add(_("Saturation (%):"), saturation_input);
+	add(_("Alpha:"), alpha_input);
+	add(_("16 bits:"), ass_input);
+	add(_("8 bits:"), color8_text);
+	add(_("Color space:"), range_text);
+	value_sizer->Add(grid, wxSizerFlags().Expand().Border(wxALL, 3));
+
+	preview_box = new wxStaticBitmap(this, -1, wxBitmap(80, 40, 24), wxDefaultPosition, wxSize(80, 40), STATIC_BORDER_FLAG);
+	preview_box->SetToolTip(_("Original and new color, as they look in SDR"));
+	eyedropper = new EyedropperIcon(this, [this](wxPoint position) { MoveEyedropper(position); }, [this] { PickColor({0, 0}); });
+	eyedropper->SetToolTip(_("Drag this onto the video to use exactly the same color, without subtitles and tone mapping"));
+	eyedropper_pixels = new EyedropperPixels(this, [this](wxPoint distance) { PickColor(distance); });
+	wxString const sizes[] = {_("1 pixel"), _(L"Average of 5 \u00D7 5")};
+	eyedropper_size = new wxChoice(this, -1, wxDefaultPosition, wxDefaultSize, 2, sizes);
+	eyedropper_size->SetSelection(OPT_GET("Tool/Colour Picker/Average Pixels")->GetBool());
+	eyedropper_size->SetToolTip(_("Real video is never quite flat, so the average is often better"));
+
+	auto eyedropper_sizer = new wxBoxSizer(wxHORIZONTAL);
+	eyedropper_sizer->Add(eyedropper, wxSizerFlags().Center());
+	eyedropper_sizer->Add(eyedropper_pixels, wxSizerFlags().Center().Border(wxLEFT));
+	eyedropper_sizer->Add(eyedropper_size, wxSizerFlags().Center().Border(wxLEFT));
+	eyedropper_sizer->AddStretchSpacer(1);
+	eyedropper_sizer->Add(preview_box, wxSizerFlags().Center().Border(wxLEFT));
+
+	// Enough space for two lines, as the size of the window should stay the same
+	note_text = new wxStaticText(this, -1, "\n", wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE);
+	note_text->SetMinSize(wxSize(-1, note_text->GetCharHeight() * 2 + 4));
+
+	auto button_sizer = CreateStdDialogButtonSizer(wxOK | wxCANCEL | wxHELP);
+	auto right_sizer = new wxBoxSizer(wxVERTICAL);
+	right_sizer->Add(value_sizer, wxSizerFlags().Expand());
+	right_sizer->Add(eyedropper_sizer, wxSizerFlags().Expand().Border(wxTOP));
+	right_sizer->Add(note_text, wxSizerFlags().Expand().Border(wxTOP));
+	right_sizer->AddStretchSpacer(1);
+	right_sizer->Add(button_sizer, wxSizerFlags().Right());
+	auto main_sizer = new wxBoxSizer(wxHORIZONTAL);
+	main_sizer->Add(color_sizer, wxSizerFlags().Border());
+	main_sizer->Add(right_sizer, wxSizerFlags(1).Expand().Border(wxALL & ~wxLEFT));
+	SetSizerAndFit(main_sizer);
+	persist = std::make_unique<PersistLocation>(this, "Tool/Colour Picker");
+
+	brightness_image = make_slider([&](int y, unsigned char *rgb) {
+		auto shown = GetSDR(model.GetColor({0, 0, model.GetBrightness(y / 255.)}));
+		for (double mark : {203., video_peak}) {
+			if (mark > 0 && y == std::lround(model.GetPosition(mark) * 255))
+				shown = shown.g > 127 ? agi::Color(0, 0, 0) : agi::Color(255, 255, 255);
+		}
+		rgb[0] = shown.r;
+		rgb[1] = shown.g;
+		rgb[2] = shown.b;
+	});
+	brightness_slider->SetBackground(&brightness_image);
+
+	color = original;
+	position = model.Get(color);
+	change_value(alpha_input, alpha);
+	alpha_slider->SetXY(0, alpha);
+	UpdateControls(nullptr);
+
+	// Only now, as the user hasn't changed anything yet
+	area->Bind(EVT_SPECTRUM_CHANGE, [this](wxCommandEvent&) {
+		SetPosition({area->GetY() / 256., area->GetX() / 255., position.brightness}, area);
+	});
+	brightness_slider->Bind(EVT_SPECTRUM_CHANGE, [this](wxCommandEvent&) {
+		SetPosition({position.hue, position.saturation, model.GetBrightness(brightness_slider->GetY() / 255.)}, brightness_slider);
+	});
+	alpha_slider->Bind(EVT_SPECTRUM_CHANGE, [this](wxCommandEvent&) { SetAlpha(alpha_slider->GetY(), alpha_slider); });
+	alpha_input->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent&) { SetAlpha(alpha_input->GetValue(), alpha_input); });
+	alpha_input->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { SetAlpha(alpha_input->GetValue(), alpha_input); });
+	for (auto input : {brightness_input, hue_input, saturation_input}) {
+		auto on_change = [=, this] {
+			SetPosition({hue_input->GetValue() / 360, saturation_input->GetValue() / 100, brightness_input->GetValue()}, input);
+		};
+		input->Bind(wxEVT_SPINCTRLDOUBLE, [=](wxSpinDoubleEvent&) { on_change(); });
+		input->Bind(wxEVT_TEXT, [=](wxCommandEvent&) { on_change(); });
+	}
+	ass_input->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+		// It's invalid while it's being entered
+		if (auto const new_color = agi::Color16::Parse(agi::Trim(from_wx(ass_input->GetValue()))))
+			SetColor(*new_color, true, ass_input);
+	});
+	eyedropper_size->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+		OPT_SET("Tool/Colour Picker/Average Pixels")->SetBool(eyedropper_size->GetSelection() == 1);
+		if (source) PickColor(eyedropper_pixels->GetSelected());
+	});
+	button_sizer->GetHelpButton()->Bind(wxEVT_BUTTON, std::bind(&HelpButton::OpenPage, "Colour Picker"));
+}
+
+void DialogHDRColorPicker::SetColor(agi::Color16 new_color, bool fits, wxWindow *changed_control) {
+	color = new_color;
+	color_fits = fits;
+	position = model.Get(color, position);
+	UpdateControls(changed_control);
+	callback(color, alpha);
+}
+
+void DialogHDRColorPicker::SetPosition(agi::hdr::PickerColor const& new_position, wxWindow *changed_control) {
+	position = new_position;
+	color = model.GetColor(position);
+	color_fits = true;
+	UpdateControls(changed_control);
+	callback(color, alpha);
+}
+
+void DialogHDRColorPicker::SetAlpha(unsigned char new_alpha, wxWindow *changed_control) {
+	if (alpha == new_alpha) return;
+	alpha = new_alpha;
+	if (changed_control != alpha_input) change_value(alpha_input, alpha);
+	if (changed_control != alpha_slider) alpha_slider->SetXY(0, alpha);
+	callback(color, alpha);
+}
+
+void DialogHDRColorPicker::UpdateControls(wxWindow *changed_control) {
+	auto change = [&](wxSpinCtrlDouble *input, double value) {
+		if (input == changed_control) return;
+		wxEventBlocker blocker(input);
+		input->SetValue(value);
+	};
+	change(brightness_input, position.brightness);
+	change(hue_input, position.hue * 360);
+	change(saturation_input, position.saturation * 100);
+	if (ass_input != changed_control)
+		ass_input->ChangeValue(to_wx(color.GetAssFormatted()));
+	if (area != changed_control)
+		area->SetXY(std::lround(position.saturation * 255), std::min<int>(position.hue * 256, 255));
+	if (brightness_slider != changed_control)
+		brightness_slider->SetXY(0, std::lround(model.GetPosition(position.brightness) * 255));
+
+	color8_text->SetLabelText(to_wx(color.ToColor().GetAssOverrideFormatted()));
+	int const range = model.GetRange(color);
+	range_text->SetLabelText(range == 1 ? wxString("BT.709") : range == 12 ? wxString("P3") : range == 9 ? wxString("BT.2020") : _("Other"));
+
+	wxString note;
+	double const brightness = model.Get(color, position).brightness;
+	if (!color_fits)
+		note = _("This color doesn't exist in the color space of the script, so a similar one is used.");
+	else if (brightness < position.brightness * 0.99)
+		note = fmt_tl("HLG can't show this color that bright. It has %d cd/m\u00B2 instead.", std::lround(brightness));
+	else if (video_peak > 0 && brightness > video_peak * 1.01)
+		note = fmt_tl("Brighter than the brightest possible color of the video (%d cd/m\u00B2).", std::lround(video_peak));
+	SetNote(note);
+
+	UpdateImages();
+}
+
+void DialogHDRColorPicker::SetNote(wxString const& note) {
+	note_text->SetLabelText(note);
+	note_text->Wrap(note_text->GetSize().GetWidth());
+}
+
+void DialogHDRColorPicker::UpdateImages() {
+	if (area_brightness != position.brightness) {
+		area_brightness = position.brightness;
+		wxImage image(256, 256);
+		agi::hdr::ParallelFor(256, [&](int start, int end) {
+			std::array<uint16_t, 256 * 3> rgb;
+			std::array<uint8_t, 256 * 4> bgr0;
+			for (int y = start; y < end; ++y) {
+				for (int x = 0; x < 256; ++x) {
+					auto const pixel = model.GetColor({y / 256., x / 255., position.brightness});
+					rgb[x * 3] = pixel.r;
+					rgb[x * 3 + 1] = pixel.g;
+					rgb[x * 3 + 2] = pixel.b;
+				}
+				mapper->Convert(rgb.data(), bgr0.data(), 256);
+				auto out = image.GetData() + y * 256 * 3;
+				for (int x = 0; x < 256; ++x) {
+					for (int i = 0; i < 3; ++i) *out++ = bgr0[x * 4 + 2 - i];
+				}
+			}
+		});
+		area_image = wxBitmap(image);
+		area->SetBackground(&area_image, true);
+	}
+
+	auto const shown = GetSDR(color);
+	wxBitmap preview = preview_box->GetBitmap();
+	{
+		wxMemoryDC dc(preview);
+		dc.SetPen(*wxTRANSPARENT_PEN);
+		dc.SetBrush(wxBrush(to_wx(GetSDR(original))));
+		dc.DrawRectangle(0, 0, 40, 40);
+		dc.SetBrush(wxBrush(to_wx(shown)));
+		dc.DrawRectangle(40, 0, 40, 40);
+	}
+	preview_box->SetBitmap(preview);
+
+	alpha_image = make_alpha_slider(shown);
+	alpha_slider->SetBackground(&alpha_image, true);
+}
+
+bool DialogHDRColorPicker::LoadVideo() {
+	if (video.width) return true;
+
+	VideoFrame frame;
+	try {
+		frame = c->project->VideoProvider()->GetSourceFrame(c->videoController->GetFrameN());
+	}
+	catch (agi::Exception const& err) {
+		LOG_E("dialog_colorpicker") << "Failed to get a frame for the eyedropper: " << err.GetMessage();
+		return false;
+	}
+
+	bool const is_hdr = !frame.hdr.empty();
+	int const video_primaries = agi::hdr::IsKnownPrimaries(frame.color.primaries) ? frame.color.primaries : is_hdr ? 9 : 1;
+	video.converter = {video_primaries, is_hdr ? frame.color.transfer : agi::hdr::TRANSFER_SRGB, primaries, transfer, white};
+	video.width = frame.width;
+	video.height = frame.height;
+	if (is_hdr) {
+		video.rgb = std::move(frame.hdr);
+		return true;
+	}
+
+	video.rgb.reserve(size_t(frame.width) * frame.height * 3);
+	for (int y = 0; y < frame.height; ++y) {
+		auto pixel = &frame.data[size_t(frame.flipped ? frame.height - 1 - y : y) * frame.pitch];
+		for (int x = 0; x < frame.width; ++x, pixel += 4) {
+			for (int i = 2; i >= 0; --i) video.rgb.push_back(pixel[i] * 257);
+		}
+	}
+	return true;
+}
+
+void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
+	auto const pixel = c->videoDisplay ? c->videoDisplay->GetVideoPixel(screen_position) : std::nullopt;
+	if (pixel && c->project->VideoProvider()->IsDolbyVisionOnly()) {
+		source = nullptr;
+		SetNote(_("This video only contains a picture for Dolby Vision (profile 5), so its real colors are unknown."));
+		return;
+	}
+	if (pixel && LoadVideo()) {
+		source = &video;
+		source_pixel = *pixel;
+	}
+	else if (enable_screenshot_eyedropper) {
+		// Everything outside of the video is SDR
+		constexpr int size = EyedropperPixels::size;
+		wxBitmap capture(size, size, wxNativePixelFormat::BitsPerPixel);
+		{
+			wxMemoryDC dc(capture);
+#ifndef __WXMAC__
+			wxScreenDC screen_dc;
+			dc.Blit(0, 0, size, size, &screen_dc, screen_position.x - size / 2, screen_position.y - size / 2);
+#else
+			osx::DropFromScreen(screen_position.x, screen_position.y, size, size, 1, dc);
+#endif
+		}
+		wxImage const image = capture.ConvertToImage();
+		screen.rgb.resize(size * size * 3);
+		std::transform(image.GetData(), image.GetData() + screen.rgb.size(), screen.rgb.begin(), [](unsigned char value) { return value * 257; });
+		screen.width = screen.height = size;
+		screen.converter = {1, agi::hdr::TRANSFER_SRGB, primaries, transfer, white};
+		source = &screen;
+		source_pixel = {size / 2, size / 2};
+	}
+	else
+		return;
+
+	std::array<agi::Color, EyedropperPixels::size * EyedropperPixels::size> colors;
+	for (size_t i = 0; i < colors.size(); ++i) {
+		int const x = source_pixel.x + int(i) % EyedropperPixels::size - EyedropperPixels::size / 2;
+		int const y = source_pixel.y + int(i) / EyedropperPixels::size - EyedropperPixels::size / 2;
+		if (x >= 0 && y >= 0 && x < source->width && y < source->height)
+			colors[i] = GetSDR(agi::hdr::ConvertColor(source->converter, agi::hdr::GetFrameColor(source->rgb.data(), source->width, source->height, x, y)));
+	}
+	eyedropper_pixels->SetPixels(colors);
+}
+
+void DialogHDRColorPicker::PickColor(wxPoint distance) {
+	if (!source) return;
+	wxPoint const pixel = source_pixel + distance;
+	if (pixel.x < 0 || pixel.y < 0 || pixel.x >= source->width || pixel.y >= source->height) return;
+
+	bool fits;
+	auto const picked = agi::hdr::ConvertColor(source->converter, agi::hdr::GetFrameColor(source->rgb.data(), source->width, source->height,
+		pixel.x, pixel.y, eyedropper_size->GetSelection() == 1 ? 2 : 0), &fits);
+	SetColor(picked, fits, nullptr);
+}
 }
 
 bool GetColorFromUser(wxWindow* parent, agi::Color original, bool alpha, std::function<void (agi::Color)> callback) {
@@ -1171,4 +1755,8 @@ bool GetColorFromUser(wxWindow* parent, agi::Color original, bool alpha, std::fu
 	else
 		dialog.AddColorToRecent();
 	return ok;
+}
+
+bool GetHDRColorFromUser(wxWindow *parent, const agi::Context *c, agi::Color16 original, unsigned char alpha, std::function<void (agi::Color16, unsigned char)> callback) {
+	return DialogHDRColorPicker(parent, c, original, alpha, std::move(callback)).ShowModal() == wxID_OK;
 }
