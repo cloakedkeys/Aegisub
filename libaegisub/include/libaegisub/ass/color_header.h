@@ -76,7 +76,7 @@ namespace agi::ass {
 	/// Get a value for "Peak Luminance", rounded up
 	std::string FormatPeakLuminance(double luminance);
 
-	/// Spaces and tabs around values don't matter
+	/// Spaces and tabs around values don't matter. Others aren't ignored by libass.
 	std::string_view TrimHeader(std::string_view value);
 
 	// The following functions use a list of headers like AssFile::Info

@@ -56,6 +56,7 @@
 #include <libaegisub/ass/karaoke.h>
 #include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
+#include <libaegisub/split.h>
 #include <libaegisub/string.h>
 
 #include <algorithm>
@@ -71,6 +72,8 @@
 
 #include <wx/clipbrd.h>
 #include <wx/fontdlg.h>
+#include <wx/msgdlg.h>
+#include <wx/textdlg.h>
 #include <wx/textentry.h>
 
 namespace {
@@ -1157,6 +1160,113 @@ struct edit_clear_text final : public Command {
 	}
 };
 
+using agi::ass::StyleProperty;
+
+/// Change the markers at the start of all selected lines
+void set_marker(agi::Context *c, StyleProperty property, std::string_view value) {
+	auto const& sel = c->selectionController->GetSelectedSet();
+	bool changed = false;
+	for (auto line : sel) {
+		auto text = agi::ass::SetMarker(line->Text.get(), property, value);
+		if (text == line->Text.get()) continue;
+		line->Text = text;
+		changed = true;
+	}
+	if (changed)
+		c->ass->Commit(property == StyleProperty::Role ? _("set role") : _("set group"),
+			AssFile::COMMIT_DIAG_TEXT, -1, sel.size() == 1 ? *sel.begin() : nullptr);
+}
+
+/// Sets a role or group, or removes it if all selected lines already have it
+struct marker_command : public validate_sel_nonempty {
+	StyleProperty property;
+	const char *value;
+
+	marker_command(StyleProperty property, const char *value) : property(property), value(value) { }
+
+	CMD_TYPE(COMMAND_VALIDATE | COMMAND_TOGGLE)
+
+	bool IsActive(const agi::Context *c) override {
+		auto const& sel = c->selectionController->GetSelectedSet();
+		return !sel.empty() && std::all_of(sel.begin(), sel.end(), [&](const AssDialogue *line) {
+			return boost::iequals(agi::ass::GetMarker(line->Text.get(), property), value);
+		});
+	}
+
+	void operator()(agi::Context *c) override {
+		set_marker(c, property, IsActive(c) ? "" : value);
+	}
+};
+
+struct edit_role_dialogue final : public marker_command {
+	edit_role_dialogue() : marker_command(StyleProperty::Role, "Dialogue") { }
+	CMD_NAME("edit/role/dialogue")
+	STR_MENU("Role: &Dialogue")
+	STR_DISP("Role: Dialogue")
+	STR_HELP("Treat the selected lines as dialogue, even if they are positioned")
+};
+
+struct edit_role_typesetting final : public marker_command {
+	edit_role_typesetting() : marker_command(StyleProperty::Role, "Typesetting") { }
+	CMD_NAME("edit/role/typesetting")
+	STR_MENU("Role: &Typesetting")
+	STR_DISP("Role: Typesetting")
+	STR_HELP("Treat the selected lines as signs, even if they aren't positioned")
+};
+
+struct edit_group_dialogue final : public marker_command {
+	edit_group_dialogue() : marker_command(StyleProperty::Group, "Dialogue") { }
+	CMD_NAME("edit/group/dialogue")
+	STR_MENU("Group: Dialogue")
+	STR_DISP("Group: Dialogue")
+	STR_HELP("Put the selected lines into the group for dialogue, which viewers can hide")
+};
+
+struct edit_group_signs final : public marker_command {
+	edit_group_signs() : marker_command(StyleProperty::Group, "Signs") { }
+	CMD_NAME("edit/group/signs")
+	STR_MENU("Group: Signs")
+	STR_DISP("Group: Signs")
+	STR_HELP("Put the selected lines into the group for signs, which viewers can hide")
+};
+
+struct edit_group_songs final : public marker_command {
+	edit_group_songs() : marker_command(StyleProperty::Group, "Songs") { }
+	CMD_NAME("edit/group/songs")
+	STR_MENU("Group: Songs")
+	STR_DISP("Group: Songs")
+	STR_HELP("Put the selected lines into the group for songs, which viewers can hide")
+};
+
+struct edit_group_logos final : public marker_command {
+	edit_group_logos() : marker_command(StyleProperty::Group, "Logos") { }
+	CMD_NAME("edit/group/logos")
+	STR_MENU("Group: Logos")
+	STR_DISP("Group: Logos")
+	STR_HELP("Put the selected lines into the group for logos, which viewers can hide")
+};
+
+struct edit_group_other final : public validate_sel_nonempty {
+	CMD_NAME("edit/group/other")
+	STR_MENU("Group: &Other...")
+	STR_DISP("Group: Other")
+	STR_HELP("Enter a group for the selected lines, which viewers can hide")
+
+	void operator()(agi::Context *c) override {
+		auto const line = c->selectionController->GetActiveLine();
+		std::string const group(line ? agi::ass::GetMarker(line->Text.get(), StyleProperty::Group) : "");
+		wxTextEntryDialog dialog(c->parent, _("Name of the group. Leave it empty to use the group of the style."), _("Group"), to_wx(group));
+		if (dialog.ShowModal() != wxID_OK) return;
+
+		std::string const new_group(agi::Trim(from_wx(dialog.GetValue())));
+		if (!new_group.empty() && !agi::ass::IsValidStyleProperty(StyleProperty::Group, new_group)) {
+			wxMessageBox(_("Names of groups can't contain =, \\ or }."), _("Invalid name"), wxOK | wxICON_ERROR | wxCENTER, c->parent);
+			return;
+		}
+		set_marker(c, StyleProperty::Group, new_group);
+	}
+};
+
 struct edit_insert_original final : public Command {
 	CMD_NAME("edit/insert_original")
 	STR_DISP("Insert Original")
@@ -1207,6 +1317,13 @@ namespace cmd {
 		reg(std::make_unique<edit_undo>());
 		reg(std::make_unique<edit_revert>());
 		reg(std::make_unique<edit_insert_original>());
+		reg(std::make_unique<edit_role_dialogue>());
+		reg(std::make_unique<edit_role_typesetting>());
+		reg(std::make_unique<edit_group_dialogue>());
+		reg(std::make_unique<edit_group_signs>());
+		reg(std::make_unique<edit_group_songs>());
+		reg(std::make_unique<edit_group_logos>());
+		reg(std::make_unique<edit_group_other>());
 		reg(std::make_unique<edit_clear>());
 		reg(std::make_unique<edit_clear_text>());
 	}

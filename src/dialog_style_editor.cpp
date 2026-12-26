@@ -51,10 +51,13 @@
 #include "utils.h"
 #include "validators.h"
 
+#include <libaegisub/ass/color_header.h>
 #include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
+#include <libaegisub/split.h>
 
 #include <algorithm>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <wx/bmpbuttn.h>
 #include <wx/checkbox.h>
@@ -63,6 +66,17 @@
 #include <wx/spinctrl.h>
 #include <wx/statbox.h>
 #include <wx/stattext.h>
+
+namespace {
+using agi::ass::StyleProperty;
+
+constexpr std::array color_properties{
+	StyleProperty::PrimaryColour16,
+	StyleProperty::SecondaryColour16,
+	StyleProperty::OutlineColour16,
+	StyleProperty::BackColour16
+};
+}
 
 /// Style rename helper that walks a file searching for a style and optionally
 /// updating references to it
@@ -132,9 +146,14 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 , style(style)
 , store(store)
 {
+	auto const& info = store ? store->Info : c->ass->Info;
+	if (style)
+		agi::ass::CopyStyleProperties(info, style->name, work_info, "Default");
+	for (auto header : agi::ass::color_headers)
+		agi::ass::SetColorHeader(work_info, header, agi::ass::GetColorHeader(c->ass->Info, header));
+
 	if (new_name.size()) {
 		is_new = true;
-		copied_from = style->name;
 		style = this->style = new AssStyle(*style);
 		style->name = new_name;
 	}
@@ -165,7 +184,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 			updating = true;
 			scd->GetValidator()->TransferFromWindow();
 			updating = old;
-			SubsPreview->SetStyle(*work);
+			SubsPreview->SetStyle(*work, work_info);
 		});
 		return scd;
 	};
@@ -181,6 +200,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 
 	// Create sizers
 	wxStaticBoxSizer *NameSizer = new wxStaticBoxSizer(wxHORIZONTAL, this, _("Style Name"));
+	wxStaticBoxSizer *RoleSizer = new wxStaticBoxSizer(wxHORIZONTAL, this, _("Role and Group"));
 	wxStaticBoxSizer *FontSizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Font"));
 	wxStaticBoxSizer *ColorsSizer = new wxStaticBoxSizer(wxHORIZONTAL, this, _("Colors"));
 	wxStaticBoxSizer *MarginSizer = new wxStaticBoxSizer(wxHORIZONTAL, this, _("Margins"));
@@ -189,6 +209,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 	wxStaticBoxSizer *PreviewSizer = new wxStaticBoxSizer(wxVERTICAL, this, _("Preview"));
 
 	wxWindow *NameSizerBox = NameSizer->GetStaticBox();
+	wxWindow *RoleSizerBox = RoleSizer->GetStaticBox();
 	wxWindow *FontSizerBox = FontSizer->GetStaticBox();
 	wxWindow *ColorsSizerBox = ColorsSizer->GetStaticBox();
 	wxWindow *MarginSizerBox = MarginSizer->GetStaticBox();
@@ -198,18 +219,39 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 
 	// Create controls
 	StyleName = new wxTextCtrl(NameSizerBox, -1, to_wx(style->name));
+	wxString const roles[] = { _("Automatic"), _("Dialogue"), _("Typesetting") };
+	Role = new wxComboBox(RoleSizerBox, -1, "", wxDefaultPosition, wxDefaultSize, 3, roles, wxCB_READONLY);
+	auto const role = agi::ass::GetStyleProperty(work_info, StyleProperty::Role, "Default");
+	Role->SetSelection(role.empty() ? 0 : boost::iequals(role, "Dialogue") ? 1 : 2);
+	// These names are the same in all languages, so that viewers can hide them in any script
+	wxString const groups[] = { "Dialogue", "Signs", "Songs", "Logos" };
+	Group = new wxComboBox(RoleSizerBox, -1, to_wx(agi::ass::GetStyleProperty(work_info, StyleProperty::Group, "Default")),
+		wxDefaultPosition, wxDefaultSize, 4, groups, wxCB_DROPDOWN);
 	FontName = new wxComboBox(FontSizerBox, -1, to_wx(style->font), wxDefaultPosition, wxSize(150, -1), 0, nullptr, wxCB_DROPDOWN);
 	auto FontSize = num_text_ctrl(FontSizerBox, &work->fontsize, 0, 10000.0, 1.0, 0);
 	BoxBold = new wxCheckBox(FontSizerBox, -1, _("&Bold"));
 	BoxItalic = new wxCheckBox(FontSizerBox, -1, _("&Italic"));
 	BoxUnderline = new wxCheckBox(FontSizerBox, -1, _("&Underline"));
 	BoxStrikeout = new wxCheckBox(FontSizerBox, -1, _("&Strikeout"));
-	ColourButton *colorButton[] = {
+	Colors = {
 		new ColourButton(ColorsSizerBox, wxSize(55, 16), true, style->primary, ColorValidator(&work->primary)),
 		new ColourButton(ColorsSizerBox, wxSize(55, 16), true, style->secondary, ColorValidator(&work->secondary)),
 		new ColourButton(ColorsSizerBox, wxSize(55, 16), true, style->outline, ColorValidator(&work->outline)),
 		new ColourButton(ColorsSizerBox, wxSize(55, 16), true, style->shadow, ColorValidator(&work->shadow))
 	};
+	// Nobody needs these for SDR
+	bool const show_colors16 = agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer))
+		|| std::any_of(color_properties.begin(), color_properties.end(), [&](StyleProperty property) {
+			return !agi::ass::GetStyleProperty(work_info, property, "Default").empty();
+		});
+	if (show_colors16) {
+		for (size_t i = 0; i < Colors16.size(); ++i) {
+			Colors16[i] = new wxTextCtrl(ColorsSizerBox, -1, to_wx(agi::ass::GetStyleProperty(work_info, color_properties[i], "Default")));
+			Colors16[i]->SetMinSize(Colors16[i]->GetSizeFromTextSize(Colors16[i]->GetTextExtent("&HDDDDDDDDDDDD&").GetWidth()));
+			Colors16[i]->SetToolTip(_("Color with 16 bits for HDR, like &HBBBBGGGGRRRR&. If it's empty, the color with 8 bits is used."));
+			Colors16[i]->Bind(wxEVT_TEXT, [=, this](wxCommandEvent&) { OnColor16Change(i); });
+		}
+	}
 	for (int i = 0; i < 3; i++)
 		margin[i] = new wxSpinCtrl(MarginSizerBox, -1, std::to_wstring(style->Margin[i]),
 		                           wxDefaultPosition, wxDefaultSize,
@@ -227,12 +269,14 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 
 	// Set control tooltips
 	StyleName->SetToolTip(_("Style name"));
+	Role->SetToolTip(_("Dialogue is drawn above the video like a menu, typesetting is part of the picture. Automatic: positioned lines are typesetting."));
+	Group->SetToolTip(_("Viewers can hide all lines of a group. If it's empty, the group is Dialogue or Signs, depending on the role."));
 	FontName->SetToolTip(_("Font face"));
 	FontSize->SetToolTip(_("Font size"));
-	colorButton[0]->SetToolTip(_("Choose primary color"));
-	colorButton[1]->SetToolTip(_("Choose secondary color"));
-	colorButton[2]->SetToolTip(_("Choose outline color"));
-	colorButton[3]->SetToolTip(_("Choose shadow color"));
+	Colors[0]->SetToolTip(_("Choose primary color"));
+	Colors[1]->SetToolTip(_("Choose secondary color"));
+	Colors[2]->SetToolTip(_("Choose outline color"));
+	Colors[3]->SetToolTip(_("Choose shadow color"));
 	margin[0]->SetToolTip(_("Distance from left edge, in pixels"));
 	margin[1]->SetToolTip(_("Distance from right edge, in pixels"));
 	margin[2]->SetToolTip(_("Distance from top/bottom edge, in pixels"));
@@ -280,6 +324,10 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 	// Style name sizer
 	NameSizer->Add(StyleName, 1, 0, 0);
 
+	// Role and group sizer
+	add_with_label(RoleSizerBox, RoleSizer, _("Role:"), Role);
+	add_with_label(RoleSizerBox, RoleSizer, _("Group:"), Group);
+
 	// Font sizer
 	wxSizer *FontSizerTop = new wxBoxSizer(wxHORIZONTAL);
 	wxSizer *FontSizerBottom = new wxBoxSizer(wxHORIZONTAL);
@@ -296,14 +344,23 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 
 	// Colors sizer
 	wxString colorLabels[] = { _("Primary"), _("Secondary"), _("Outline"), _("Shadow") };
-	ColorsSizer->AddStretchSpacer(1);
+	auto colors16_sizer = new wxFlexGridSizer(3, 5, 5);
+	colors16_sizer->AddGrowableCol(2, 1);
+	if (!show_colors16) ColorsSizer->AddStretchSpacer(1);
 	for (int i = 0; i < 4; ++i) {
+		if (show_colors16) {
+			colors16_sizer->Add(new wxStaticText(ColorsSizerBox, -1, colorLabels[i]), wxSizerFlags().CenterVertical());
+			colors16_sizer->Add(Colors[i], wxSizerFlags().CenterVertical());
+			colors16_sizer->Add(Colors16[i], wxSizerFlags().Expand());
+			continue;
+		}
 		auto sizer = new wxBoxSizer(wxVERTICAL);
 		sizer->Add(new wxStaticText(ColorsSizerBox, -1, colorLabels[i]), 0, wxBOTTOM | wxALIGN_CENTER, 5);
-		sizer->Add(colorButton[i], 0, wxBOTTOM | wxALIGN_CENTER, 5);
+		sizer->Add(Colors[i], 0, wxBOTTOM | wxALIGN_CENTER, 5);
 		ColorsSizer->Add(sizer, 0, wxLEFT, i?5:0);
 	}
-	ColorsSizer->AddStretchSpacer(1);
+	if (!show_colors16) ColorsSizer->AddStretchSpacer(1);
+	ColorsSizer->Add(colors16_sizer, show_colors16);
 
 	// Margins
 	wxString marginLabels[] = { _("Left"), _("Right"), _("Vert") };
@@ -347,7 +404,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 	SubsPreview = new SubtitlesPreview(PreviewSizerBox, wxSize(100, 60), wxSUNKEN_BORDER, OPT_GET("Colour/Style Editor/Background/Preview")->GetColor());
 
 	SubsPreview->SetToolTip(_("Preview of current style"));
-	SubsPreview->SetStyle(*style);
+	SubsPreview->SetStyle(*style, work_info);
 	SubsPreview->SetText(from_wx(PreviewText->GetValue()));
 	PreviewText->SetToolTip(_("Text to be used for the preview"));
 	previewButton->SetToolTip(_("Color of preview background"));
@@ -364,6 +421,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 	// Left side sizer
 	wxSizer *LeftSizer = new wxBoxSizer(wxVERTICAL);
 	LeftSizer->Add(NameSizer, 0, wxBOTTOM | wxEXPAND, 5);
+	LeftSizer->Add(RoleSizer, 0, wxBOTTOM | wxEXPAND, 5);
 	LeftSizer->Add(FontSizer, 0, wxBOTTOM | wxEXPAND, 5);
 	LeftSizer->Add(ColorsSizer, 0, wxBOTTOM | wxEXPAND, 5);
 	LeftSizer->Add(MarginAlign, 0, wxEXPAND, 0);
@@ -408,7 +466,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 	Bind(wxEVT_BUTTON, std::bind(&DialogStyleEditor::Apply, this, false, true), wxID_CANCEL);
 	Bind(wxEVT_BUTTON, std::bind(&HelpButton::OpenPage, "Style Editor"), wxID_HELP);
 
-	for (auto const& elem : colorButton)
+	for (auto const& elem : Colors)
 		elem->Bind(EVT_COLOR, &DialogStyleEditor::OnSetColor, this);
 }
 
@@ -433,6 +491,19 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 		if (existing && existing != style) {
 			wxMessageBox(_("There is already a style with this name. Please choose another name."), _("Style name conflict"), wxOK | wxICON_ERROR | wxCENTER);
 			return;
+		}
+
+		auto show_error = [&](wxWindow *control, wxString const& message) {
+			wxMessageBox(message, _("Invalid value"), wxOK | wxICON_ERROR | wxCENTER, this);
+			control->SetFocus();
+		};
+		std::string const group(agi::Trim(from_wx(Group->GetValue())));
+		if (!group.empty() && !agi::ass::IsValidStyleProperty(StyleProperty::Group, group))
+			return show_error(Group, _("Names of groups can't contain =, \\ or }."));
+		for (auto control : Colors16) {
+			std::string const color(control ? agi::Trim(from_wx(control->GetValue())) : "");
+			if (!color.empty() && !agi::Color16::Parse(color))
+				return show_error(control, _("Colors with 16 bits need exactly 12 digits from 0 to F: &HBBBBGGGGRRRR&"));
 		}
 
 		// Style name change
@@ -465,18 +536,7 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 		bool info_changed = false;
 		if (!is_new)
 			info_changed = agi::ass::RenameStyleProperties(info, style->name, new_name);
-		else if (!copied_from.empty())
-			info_changed = agi::ass::CopyStyleProperties(info, copied_from, info, new_name);
-
-		// A color with 16 bits would be used instead of the one just chosen
-		auto check_color = [&](agi::Color const& old_color, agi::Color const& new_color, agi::ass::StyleProperty property) {
-			if (agi::Color16(old_color) != agi::Color16(new_color))
-				info_changed |= agi::ass::SetStyleProperty(info, property, new_name, "");
-		};
-		check_color(style->primary, work->primary, agi::ass::StyleProperty::PrimaryColour16);
-		check_color(style->secondary, work->secondary, agi::ass::StyleProperty::SecondaryColour16);
-		check_color(style->outline, work->outline, agi::ass::StyleProperty::OutlineColour16);
-		check_color(style->shadow, work->shadow, agi::ass::StyleProperty::BackColour16);
+		info_changed |= agi::ass::CopyStyleProperties(work_info, "Default", info, new_name);
 
 		*style = *work;
 		style->UpdateData();
@@ -493,7 +553,7 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 				| (did_rename ? AssFile::COMMIT_DIAG_FULL : 0));
 
 		// Update preview
-		if (!close) SubsPreview->SetStyle(*style);
+		if (!close) SubsPreview->SetStyle(*style, work_info);
 	}
 
 	if (close) {
@@ -503,10 +563,49 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 	}
 }
 
+std::array<agi::Color *, 4> DialogStyleEditor::GetWorkColors() {
+	return {&work->primary, &work->secondary, &work->outline, &work->shadow};
+}
+
+void DialogStyleEditor::TransferColors() {
+	auto const colors = GetWorkColors();
+	std::array<agi::Color16, 4> old_colors;
+	for (size_t i = 0; i < colors.size(); ++i)
+		old_colors[i] = agi::Color16(*colors[i]);
+
+	TransferDataFromWindow();
+
+	for (size_t i = 0; i < colors.size(); ++i) {
+		// The one with 16 bits would be used instead of the one just chosen
+		if (old_colors[i] == agi::Color16(*colors[i])) continue;
+		agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", "");
+		if (Colors16[i]) Colors16[i]->ChangeValue("");
+	}
+}
+
+void DialogStyleEditor::OnColor16Change(size_t i) {
+	std::string const value(agi::Trim(from_wx(Colors16[i]->GetValue())));
+	auto const color16 = agi::Color16::Parse(value);
+	// It's invalid while it's being entered
+	if (!color16 && !value.empty()) return;
+
+	agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", value);
+	if (color16) {
+		auto& color = *GetWorkColors()[i];
+		color = color16->ToColor(color.a);
+		Colors[i]->SetColor(color);
+	}
+	SubsPreview->SetStyle(*work, work_info);
+}
+
 void DialogStyleEditor::UpdateWorkStyle() {
 	updating = true;
-	TransferDataFromWindow();
+	TransferColors();
 	updating = false;
+
+	const char *roles[] = { "", "Dialogue", "Typesetting" };
+	agi::ass::SetStyleProperty(work_info, StyleProperty::Role, "Default", roles[std::clamp(Role->GetSelection(), 0, 2)]);
+	agi::ass::SetStyleProperty(work_info, StyleProperty::Group, "Default", agi::Trim(from_wx(Group->GetValue())));
 
 	work->font = from_wx(FontName->GetValue());
 
@@ -530,13 +629,13 @@ void DialogStyleEditor::UpdateWorkStyle() {
 }
 
 void DialogStyleEditor::OnSetColor(ValueEvent<agi::Color>&) {
-	TransferDataFromWindow();
-	SubsPreview->SetStyle(*work);
+	TransferColors();
+	SubsPreview->SetStyle(*work, work_info);
 }
 
 void DialogStyleEditor::OnChildFocus(wxChildFocusEvent &event) {
 	UpdateWorkStyle();
-	SubsPreview->SetStyle(*work);
+	SubsPreview->SetStyle(*work, work_info);
 	event.Skip();
 }
 
@@ -552,7 +651,7 @@ void DialogStyleEditor::OnPreviewColourChange(ValueEvent<agi::Color> &evt) {
 
 void DialogStyleEditor::OnCommandPreviewUpdate(wxCommandEvent &event) {
 	UpdateWorkStyle();
-	SubsPreview->SetStyle(*work);
+	SubsPreview->SetStyle(*work, work_info);
 	event.Skip();
 }
 

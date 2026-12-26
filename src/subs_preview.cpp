@@ -34,12 +34,16 @@
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
+#include "ass_info.h"
 #include "ass_style.h"
 #include "dialog_progress.h"
 #include "subs_preview.h"
 #include "include/aegisub/subtitles_provider.h"
 #include "video_frame.h"
 #include "video_provider_dummy.h"
+
+#include <libaegisub/ass/color_header.h>
+#include <libaegisub/ass/style_header.h>
 
 
 #include <wx/dcclient.h>
@@ -72,7 +76,11 @@ SubtitlesPreview::SubtitlesPreview(wxWindow *parent, wxSize size, int winStyle, 
 SubtitlesPreview::~SubtitlesPreview() {
 }
 
-void SubtitlesPreview::SetStyle(AssStyle const& new_style) {
+void SubtitlesPreview::SetStyle(AssStyle const& new_style, std::vector<AssInfo> const& info) {
+	for (auto header : agi::ass::color_headers)
+		agi::ass::SetColorHeader(sub_file->Info, header, agi::ass::GetColorHeader(info, header));
+	agi::ass::CopyStyleProperties(info, "Default", sub_file->Info, "Default");
+
 	if (provider && style->font != new_style.font)
 		provider->Reinitialize();
 
@@ -85,7 +93,9 @@ void SubtitlesPreview::SetStyle(AssStyle const& new_style) {
 }
 
 void SubtitlesPreview::SetText(std::string const& text) {
-	std::string new_text = "{\\q2}" + text;
+	// Markers only work at the start
+	size_t const markers = agi::ass::GetMarkersLength(text);
+	std::string new_text = text.substr(0, markers) + "{\\q2}" + text.substr(markers);
 	if (new_text != line->Text) {
 		line->Text = new_text;
 		UpdateBitmap();

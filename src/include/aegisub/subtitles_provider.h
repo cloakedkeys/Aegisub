@@ -52,6 +52,8 @@ public:
 	/// Can it draw on HDR video before tone mapping?
 	virtual bool SupportsHDR() const { return false; }
 	virtual void Reinitialize() { }
+	/// Don't draw lines of these groups, also after loading other subtitles
+	virtual void SetHiddenGroups(std::vector<std::string> const&) { }
 };
 
 namespace agi { class BackgroundRunner; }

@@ -23,16 +23,31 @@
 #include <vector>
 
 namespace {
-// Only these are ignored around values and names. boost::trim() would remove more.
-std::string_view trim(std::string_view str) {
-	auto start = str.find_first_not_of(" \t");
-	if (start == str.npos) return {};
-	return str.substr(start, str.find_last_not_of(" \t") - start + 1);
-}
-
 std::string_view normalize_name(std::string_view name) {
 	name.remove_prefix(std::min(name.find_first_not_of('*'), name.size()));
 	return boost::iequals(name, "Default") ? "Default" : name;
+}
+
+struct Marker {
+	/// 0 if there is none
+	size_t length = 0;
+	agi::ass::StyleProperty property{};
+	std::string_view value;
+};
+
+/// Get a marker which is exactly at the start of a string
+Marker get_marker(std::string_view text) {
+	using agi::ass::StyleProperty;
+	if (text.starts_with("{dialogue}"))
+		return {10, StyleProperty::Role, "Dialogue"};
+	if (text.starts_with("{ts}"))
+		return {4, StyleProperty::Role, "Typesetting"};
+	if (!text.starts_with("{group:")) return {};
+	auto const end = text.find('}');
+	if (end == text.npos) return {};
+	auto const group = text.substr(7, end - 7);
+	if (!agi::ass::IsValidStyleProperty(StyleProperty::Group, group)) return {};
+	return {end + 1, StyleProperty::Group, agi::ass::TrimHeader(group)};
 }
 }
 
@@ -55,7 +70,7 @@ bool IsStyleHeaderKey(std::string_view key) {
 }
 
 bool IsValidStyleProperty(StyleProperty property, std::string_view value) {
-	value = trim(value);
+	value = TrimHeader(value);
 	switch (property) {
 		case StyleProperty::Role:
 			return boost::iequals(value, "Dialogue") || boost::iequals(value, "Typesetting");
@@ -68,18 +83,45 @@ bool IsValidStyleProperty(StyleProperty property, std::string_view value) {
 
 size_t GetMarkersLength(std::string_view text) {
 	size_t length = 0;
-	while (true) {
-		auto rest = text.substr(length);
-		if (rest.starts_with("{dialogue}"))
-			length += 10;
-		else if (rest.starts_with("{ts}"))
-			length += 4;
-		else if (auto end = rest.find('}'); rest.starts_with("{group:") && end != rest.npos
-			&& IsValidStyleProperty(StyleProperty::Group, rest.substr(7, end - 7)))
-			length += end + 1;
-		else
-			return length;
+	while (auto const marker = get_marker(text.substr(length)).length)
+		length += marker;
+	return length;
+}
+
+std::string_view GetMarker(std::string_view text, StyleProperty property) {
+	// The first one of each kind counts
+	for (auto marker = get_marker(text); marker.length; text.remove_prefix(marker.length), marker = get_marker(text)) {
+		if (marker.property == property) return marker.value;
 	}
+	return {};
+}
+
+std::string SetMarker(std::string_view text, StyleProperty property, std::string_view value) {
+	value = TrimHeader(value);
+	auto const old_value = GetMarker(text, property);
+	// Names of groups are shown to viewers, so another spelling is a change
+	bool const is_same = property == StyleProperty::Group ? value == old_value : boost::iequals(value, old_value);
+	if (is_same || (!value.empty() && !IsValidStyleProperty(property, value)))
+		return std::string(text);
+
+	std::string new_marker;
+	if (!value.empty())
+		new_marker = property == StyleProperty::Group ? "{group:" + std::string(value) + "}" :
+			boost::iequals(value, "Dialogue") ? "{dialogue}" : "{ts}";
+
+	std::string result;
+	for (auto marker = get_marker(text); marker.length; text.remove_prefix(marker.length), marker = get_marker(text)) {
+		if (marker.property != property)
+			result += text.substr(0, marker.length);
+		else {
+			// The others would be used if the first one was removed
+			result += new_marker;
+			new_marker.clear();
+		}
+	}
+	if (property == StyleProperty::Role)
+		return new_marker + result + std::string(text);
+	return result + new_marker + std::string(text);
 }
 
 bool IsSameStyle(std::string_view a, std::string_view b) {
@@ -95,13 +137,13 @@ std::string_view StyleHeader::List() const {
 std::string_view StyleHeader::Value() const {
 	auto pos = text.find('=');
 	if (pos == text.npos) return {};
-	auto value = trim(std::string_view(text).substr(0, pos));
+	auto value = TrimHeader(std::string_view(text).substr(0, pos));
 	return IsValidStyleProperty(property, value) ? value : std::string_view();
 }
 
 bool StyleHeader::HasValue(std::string_view other) const {
 	auto value = Value();
-	other = trim(other);
+	other = TrimHeader(other);
 	if (value.empty()) return false;
 	switch (property) {
 		case StyleProperty::Role:  return boost::iequals(value, other);
@@ -119,7 +161,7 @@ bool StyleHeader::ChangeNames(Func&& func) {
 	for (size_t start = 0; start <= list.size(); ) {
 		auto end = std::min(list.find(',', start), list.size());
 		auto part = list.substr(start, end - start);
-		auto name = trim(part);
+		auto name = TrimHeader(part);
 		std::string new_name(name);
 		start = end + 1;
 

@@ -45,6 +45,8 @@ public:
 
 	/// Get the currently selected color
 	agi::Color GetColor() { return colour; }
+	/// Change the color without an event
+	void SetColor(agi::Color new_color) { colour = new_color; UpdateBitmap(); }
 };
 
 struct ColorValidator final : public wxValidator {

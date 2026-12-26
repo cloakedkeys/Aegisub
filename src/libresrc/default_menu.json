@@ -17,6 +17,7 @@
         { "command" : "time/continuous/start", "text" : "&Make times continuous (change start)" },
         { "command" : "time/continuous/end", "text" : "&Make times continuous (change end)" },
         { "command" : "edit/line/recombine" },
+        { "submenu" : "main/subtitle/role and group", "text" : "Role and Group" },
         {},
         { "command" : "audio/save/clip" },
         {},
@@ -41,6 +42,16 @@
         { "command" : "edit/line/join/concatenate" },
         { "command" : "edit/line/join/keep_first" },
         { "command" : "edit/line/join/as_karaoke" }
+    ],
+    "main/subtitle/role and group" : [
+        { "command" : "edit/role/dialogue" },
+        { "command" : "edit/role/typesetting" },
+        {},
+        { "command" : "edit/group/dialogue" },
+        { "command" : "edit/group/signs" },
+        { "command" : "edit/group/songs" },
+        { "command" : "edit/group/logos" },
+        { "command" : "edit/group/other" }
     ],
     "main/subtitle/sort lines" : [
         { "command" : "grid/sort/start" },
@@ -94,6 +105,7 @@
         { "command" : "video/detach" },
         { "submenu" : "main/video/set zoom", "text" : "Set &Zoom" },
         { "submenu" : "main/video/override ar", "text" : "Override &AR" },
+        { "special" : "groups", "text" : "Visible &Groups" },
         { "command" : "video/show_overscan" },
         { "command" : "video/reset_pan" },
         {},

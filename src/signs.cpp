@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/algorithm/string/predicate.hpp>
 #include <cmath>
 #include <cstdarg>
 #include <memory>
@@ -263,6 +264,26 @@ std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, Entr
 			signs.push_back(lines[i]);
 	}
 	return signs;
+}
+
+std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssDialogue> const& events) {
+	std::vector<std::string> groups{"Dialogue", "Signs"};
+	auto add = [&](std::string_view group) {
+		// Comparing without case is slow, and mostly not needed
+		if (group.empty() || std::find(groups.begin(), groups.end(), group) != groups.end()) return;
+		if (std::none_of(groups.begin(), groups.end(), [&](std::string const& other) { return boost::iequals(other, group); }))
+			groups.emplace_back(group);
+	};
+
+	for (auto const& line : info) {
+		if (line.Key() == agi::ass::GetStyleHeaderKey(StyleProperty::Group))
+			add(agi::ass::StyleHeader(StyleProperty::Group, line.Value()).Value());
+	}
+	for (auto const& line : events) {
+		if (!line.Comment)
+			add(agi::ass::GetMarker(line.Text.get(), StyleProperty::Group));
+	}
+	return groups;
 }
 
 std::optional<double> GetPeakLuminanceOfSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, int primaries, int transfer) {

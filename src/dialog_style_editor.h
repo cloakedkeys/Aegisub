@@ -29,12 +29,17 @@
 
 #pragma once
 
+#include "ass_info.h"
+
+#include <array>
 #include <memory>
 #include <string>
+#include <vector>
 #include <wx/dialog.h>
 
 class AssStyle;
 class AssStyleStorage;
+class ColourButton;
 class PersistLocation;
 class SubtitlesPreview;
 class wxArrayString;
@@ -59,9 +64,6 @@ class DialogStyleEditor final : public wxDialog {
 	/// the style
 	bool is_new = false;
 
-	/// Name of the style a new one is a copy of, or empty
-	std::string copied_from;
-
 	bool updating = false;
 
 	/// The style currently being edited
@@ -71,10 +73,19 @@ class DialogStyleEditor final : public wxDialog {
 	/// before Apply is clicked
 	std::unique_ptr<AssStyle> work;
 
+	/// Role, group and colors with 16 bits of the style, as headers for a style named
+	/// "Default". The headers with the colors of the script are only for the preview.
+	std::vector<AssInfo> work_info;
+
 	/// The style storage style is in, if applicable
 	AssStyleStorage *store;
 
 	wxTextCtrl *StyleName;
+	wxComboBox *Role;
+	wxComboBox *Group;
+	std::array<ColourButton *, 4> Colors;
+	/// Colors with 16 bits, only for HDR. Otherwise these don't exist.
+	std::array<wxTextCtrl *, 4> Colors16{};
 	wxComboBox *FontName;
 	wxCheckBox *BoxBold;
 	wxCheckBox *BoxItalic;
@@ -93,7 +104,11 @@ class DialogStyleEditor final : public wxDialog {
 	int BorderStyleToControl(int n);
 	int ControlToBorderStyle(int n);
 	void UpdateWorkStyle();
+	/// Same as TransferDataFromWindow(), but a new color replaces the one with 16 bits
+	void TransferColors();
+	std::array<agi::Color *, 4> GetWorkColors();
 
+	void OnColor16Change(size_t i);
 	void OnChildFocus(wxChildFocusEvent &event);
 	void OnCommandPreviewUpdate(wxCommandEvent &event);
 

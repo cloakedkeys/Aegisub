@@ -102,6 +102,63 @@ TEST(lagi_signs, role) {
 	EXPECT_EQ("{\\pos(1,2)}2|{ts}3|6|{ts}9|", script.Signs());
 }
 
+TEST(lagi_signs, groups) {
+	auto get = [](Script const& script) {
+		std::string result;
+		for (auto const& group : GetGroups(script.info, script.events)) result += group + "|";
+		return result;
+	};
+	Script script;
+	EXPECT_EQ("Dialogue|Signs|", get(script));
+	script.AddStyle("Default");
+	script.AddStyle("Song");
+	script.info.emplace_back("Style Group", "Songs=Song");
+	script.AddLine("{group:Logos}Text");
+	script.AddLine("{ts}{group: My group }Text");
+	script.AddLine("{group:songs}Text");
+	script.AddLine("{group:signs}Text");
+	script.AddLine("{group:Comment}Text", "Default", true);
+	EXPECT_EQ("Dialogue|Signs|Songs|Logos|My group|", get(script));
+}
+
+TEST(lagi_signs, groups_same_as_libass) {
+	std::unique_ptr<ASS_Library, decltype(&ass_library_done)> library(ass_library_init(), ass_library_done);
+	ass_set_message_cb(library.get(), [](int, const char *, va_list, void *) { }, nullptr);
+
+	std::vector<std::string> const names{"Songs", "songs", "Logos", " My group ", "signs", "DIALOGUE", "", " ", "a=b", "a\\b", "\u00DC", "\u00FC"};
+	std::vector<std::string> const styles{"Default", "Sign", "Missing", "", "Sign,Default", "*sign"};
+	std::vector<std::string> const starts{"", "{ts}", "{dialogue}", "{b}", "{group:Other}", "{group:", " "};
+	std::mt19937 rng(1);
+	auto pick = [&](std::vector<std::string> const& list) { return list[rng() % list.size()]; };
+	for (int i = 0; i < 3000; ++i) {
+		Script script;
+		script.AddStyle("Default");
+		script.AddStyle("Sign");
+		for (int j = rng() % 4; j > 0; --j) {
+			auto value = pick(names);
+			value += rng() % 8 ? "=" : "";
+			value += pick(styles);
+			script.info.emplace_back(rng() % 6 ? "Style Group" : "style group", value);
+		}
+		for (int j = rng() % 5; j > 0; --j) {
+			auto text = pick(starts);
+			if (rng() % 3) text += "{group:" + pick(names) + "}";
+			script.AddLine(text + "Text", "Default", rng() % 5 == 0);
+		}
+
+		std::string file = "[Script Info]\n";
+		for (auto const& line : script.info) file += line.GetEntryData() + "\n";
+		file += "[V4+ Styles]\n";
+		for (auto const& line : script.styles) file += line.GetEntryData() + "\n";
+		file += "[Events]\n";
+		for (auto const& line : script.events) file += line.GetEntryData() + "\n";
+		std::unique_ptr<ASS_Track, decltype(&ass_free_track)> track(ass_read_memory(library.get(), file.data(), file.size(), nullptr), ass_free_track);
+		std::vector<std::string> expected;
+		while (auto group = ass_track_get_group(track.get(), static_cast<int>(expected.size()))) expected.emplace_back(group);
+		ASSERT_EQ(expected, GetGroups(script.info, script.events)) << file;
+	}
+}
+
 TEST(lagi_signs, no_signs) {
 	Script script;
 	EXPECT_EQ("", script.Signs());

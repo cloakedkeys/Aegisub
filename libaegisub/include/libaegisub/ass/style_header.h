@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <libaegisub/ass/color_header.h>
+
 #include <algorithm>
 #include <array>
 #include <string>
@@ -56,6 +58,14 @@ namespace agi::ass {
 	/// Length of all markers for role and group at the start of an event, like
 	/// "{ts}{group:Songs}". They only work there, so new tags have to come after them.
 	size_t GetMarkersLength(std::string_view text);
+
+	/// Get the role ("Dialogue" or "Typesetting") or group set by the markers of an
+	/// event, or an empty string if there is none
+	std::string_view GetMarker(std::string_view text, StyleProperty property);
+
+	/// Set or remove (empty value) the role or group of an event. Everything else
+	/// stays the same. Nothing happens if the value isn't valid.
+	std::string SetMarker(std::string_view text, StyleProperty property, std::string_view value);
 
 	/// Do both names mean the same style? * at the start and the case of "Default" don't matter.
 	bool IsSameStyle(std::string_view a, std::string_view b);
@@ -118,6 +128,7 @@ namespace agi::ass {
 	/// happens if the value isn't valid.
 	template<typename List>
 	bool SetStyleProperty(List &info, StyleProperty property, std::string_view style, std::string_view value) {
+		value = TrimHeader(value);
 		if (!value.empty() && !IsValidStyleProperty(property, value)) return false;
 
 		auto const key = GetStyleHeaderKey(property);

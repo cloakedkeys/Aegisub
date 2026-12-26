@@ -90,6 +90,7 @@ class LibassSubtitlesProvider final : public SubtitlesProvider {
 	agi::BackgroundRunner *br;
 	std::shared_ptr<cache_thread_shared> shared;
 	ASS_Track* ass_track = nullptr;
+	std::vector<std::string> hidden_groups;
 	/// Only created if it's needed, and only valid for the current renderer
 	std::unique_ptr<ASS_Compositor, decltype(&ass_compositor_free)> compositor{nullptr, ass_compositor_free};
 	agi::hdr::DialogueLayer dialogue_layer;
@@ -139,6 +140,18 @@ public:
 		if (ass_track) ass_free_track(ass_track);
 		ass_track = ass_read_memory(library, const_cast<char *>(data), len, nullptr);
 		if (!ass_track) throw agi::InternalError("libass failed to load subtitles.");
+		for (auto const& group : hidden_groups)
+			ass_track_set_group_hidden(ass_track, group.c_str(), 1);
+	}
+
+	void SetHiddenGroups(std::vector<std::string> const& groups) override {
+		if (ass_track) {
+			for (auto const& group : hidden_groups)
+				ass_track_set_group_hidden(ass_track, group.c_str(), 0);
+			for (auto const& group : groups)
+				ass_track_set_group_hidden(ass_track, group.c_str(), 1);
+		}
+		hidden_groups = groups;
 	}
 
 	void DrawSubtitles(VideoFrame &dst, double time) override;

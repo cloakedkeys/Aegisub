@@ -283,6 +283,17 @@ std::shared_ptr<VideoFrame> AsyncVideoProvider::GetFrame(int frame, double time,
 	return ret;
 }
 
+void AsyncVideoProvider::SetHiddenGroups(std::vector<std::string> groups) {
+	uint_fast32_t req_version = ++version;
+
+	worker->Async([=, this, groups = std::move(groups)]{
+		if (!subs_provider) return;
+		subs_provider->SetHiddenGroups(groups);
+		// The lines are the same, so it has to be drawn in any case
+		if (subs) ProcAsync(req_version, false);
+	});
+}
+
 void AsyncVideoProvider::SetColorSpace(agi::ycbcr::Header matrix) {
 	worker->Async([this, matrix]() {
 		source_provider->SetColorSpace(matrix);
