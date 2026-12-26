@@ -52,9 +52,10 @@ std::shared_ptr<VideoFrame> AsyncVideoProvider::ProcFrame(int frame_number, doub
 	}
 	catch (VideoProviderError const& err) { throw VideoProviderErrorEvent(err); }
 
-	ToneMap(*frame);
-
-	if (raw || !subs_provider || !subs) return frame;
+	if (raw || !subs_provider || !subs) {
+		ToneMap(*frame);
+		return frame;
+	}
 
 	try {
 		if (single_frame != frame_number && single_frame != SUBS_FILE_ALREADY_LOADED) {
@@ -77,10 +78,16 @@ std::shared_ptr<VideoFrame> AsyncVideoProvider::ProcFrame(int frame_number, doub
 	}
 	catch (agi::Exception const& err) { throw SubtitlesProviderErrorEvent(err.GetMessage()); }
 
+	if (!subs_provider->SupportsHDR())
+		ToneMap(*frame);
+
 	try {
 		subs_provider->DrawSubtitles(*frame, time / 1000.);
 	}
 	catch (agi::UserCancelException const&) { }
+
+	// Usually already done, as dialogue is drawn after it
+	ToneMap(*frame);
 
 	return frame;
 }

@@ -45,7 +45,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <optional>
 #include <string_view>
 
 using agi::ycbcr_matrix;
@@ -96,8 +95,7 @@ const HDRFormat hdr_formats[] = {
 	{"gbrp12le", 12, false, false, true},
 };
 
-/// Get the color space of HDR video, or nothing if it isn't HDR or can't be converted
-std::optional<agi::hdr::ColorInfo> GetHDRColor(const FFMS_Frame *frame) {
+agi::hdr::ColorInfo GetColorInfo(const FFMS_Frame *frame) {
 	agi::hdr::ColorInfo color;
 	color.primaries = frame->ColorPrimaries;
 	color.transfer = frame->TransferCharateristics;
@@ -106,7 +104,6 @@ std::optional<agi::hdr::ColorInfo> GetHDRColor(const FFMS_Frame *frame) {
 	// Broken files can contain anything, and NaN is never equal to itself
 	if (frame->HasMasteringDisplayLuminance && std::isfinite(frame->MasteringDisplayMaxLuminance) && frame->MasteringDisplayMaxLuminance > 0)
 		color.peak = frame->MasteringDisplayMaxLuminance;
-	if (!color.IsSupported()) return std::nullopt;
 	return color;
 }
 
@@ -126,9 +123,10 @@ class FFmpegSourceVideoProvider final : public VideoProvider, FFmpegSourceProvid
 	ycbcr::header_colorspace ColorSpace;   ///< color space currently used to convert the video to RGB
 
 	bool HDR = false;
-	/// Set if the video is converted to 16-bit RGB instead of 8 bits. This also
-	/// means that the color space of the script isn't used for the video.
-	std::optional<agi::hdr::ColorInfo> HDRColor;
+	agi::hdr::ColorInfo Color;
+	/// Is the video converted to 16-bit RGB instead of 8 bits? This also means that
+	/// the matrix of the script isn't used for the video.
+	bool Use16Bits = false;
 
 	/// Flip and rotate the pixels as requested by the file. This can also change
 	/// the size of the frame.
@@ -150,7 +148,7 @@ public:
 
 	void SetColorSpace(ycbcr::Header matrix) override {
 		// HDR always needs the matrix of the video. The one of the script is only for SDR.
-		if (HDRColor) {
+		if (Use16Bits) {
 			ColorSpace = VideoColorSpace;
 			return;
 		}
@@ -296,12 +294,13 @@ void FFmpegSourceVideoProvider::LoadVideo(agi::fs::path const& filename, ycbcr::
 
 	VideoColorSpace = {static_cast<ycbcr_matrix>(TempFrame->ColorSpace), static_cast<ycbcr_range>(TempFrame->ColorRange)};
 	HDR = IsHDRFrame(TempFrame);
-	HDRColor = GetHDRColor(TempFrame);
+	Color = GetColorInfo(TempFrame);
+	Use16Bits = Color.IsSupported();
 
 	SetColorSpace(colormatrix);
 
 	std::vector<int> TargetFormats;
-	if (HDRColor)
+	if (Use16Bits)
 		for (auto const& format : hdr_formats) TargetFormats.push_back(FFMS_GetPixFmt(format.name));
 	else
 		TargetFormats.push_back(FFMS_GetPixFmt("bgra"));
@@ -398,8 +397,9 @@ void FFmpegSourceVideoProvider::GetFrame(int n, VideoFrame &out) {
 	out.width = Width;
 	out.height = Height;
 	out.hdr.clear();
+	out.color = Color;
 
-	if (HDRColor) {
+	if (Use16Bits) {
 		// The buffer can still have an old frame, which would also be cached
 		out.data.clear();
 
@@ -413,9 +413,8 @@ void FFmpegSourceVideoProvider::GetFrame(int n, VideoFrame &out) {
 			planes.data[i] = frame->Data[i];
 			planes.stride[i] = frame->Linesize[i];
 		}
-		out.hdr_color = *HDRColor;
-		if (format->is_rgb) out.hdr_color.matrix = 0;
-		agi::hdr::ToRGB(planes, out.hdr_color, out.hdr);
+		if (format->is_rgb) out.color.matrix = 0;
+		agi::hdr::ToRGB(planes, out.color, out.hdr);
 	}
 	else {
 		out.data.assign(frame->Data[0], frame->Data[0] + frame->Linesize[0] * Height);

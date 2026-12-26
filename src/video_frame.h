@@ -34,7 +34,9 @@ struct VideoFrame {
 	/// without padding and never flipped. Empty for everything else. As long as
 	/// it's used, data isn't valid.
 	std::vector<uint16_t> hdr;
-	agi::hdr::ColorInfo hdr_color;
+
+	/// Color space of the video, as far as it's known
+	agi::hdr::ColorInfo color;
 };
 
 /// Convert HDR to SDR, so that data is valid. Does nothing for SDR.

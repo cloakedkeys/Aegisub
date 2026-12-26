@@ -49,6 +49,8 @@ public:
 	virtual ~SubtitlesProvider() = default;
 	void LoadSubtitles(AssFile *subs, int time = -1);
 	virtual void DrawSubtitles(VideoFrame &dst, double time)=0;
+	/// Can it draw on HDR video before tone mapping?
+	virtual bool SupportsHDR() const { return false; }
 	virtual void Reinitialize() { }
 };
 
