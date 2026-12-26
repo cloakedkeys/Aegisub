@@ -33,6 +33,7 @@
 #include "ass_style.h"
 #include "options.h"
 
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/fs.h>
 #include <libaegisub/io.h>
 #include <libaegisub/line_iterator.h>
@@ -42,7 +43,10 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 AssStyleStorage::~AssStyleStorage() { }
-void AssStyleStorage::clear() { style.clear(); }
+void AssStyleStorage::clear() {
+	style.clear();
+	Info.clear();
+}
 void AssStyleStorage::push_back(std::unique_ptr<AssStyle> new_style) { style.emplace_back(std::move(new_style)); }
 
 void AssStyleStorage::Save() const {
@@ -55,6 +59,10 @@ void AssStyleStorage::Save() const {
 
 	for (auto const& cur : style)
 		out.Get() << cur->GetEntryData() << "\n";
+
+	// Other versions of Aegisub ignore these
+	for (auto const& line : Info)
+		out.Get() << line.GetEntryData() << "\n";
 }
 
 void AssStyleStorage::Load(agi::fs::path const& filename) {
@@ -64,6 +72,7 @@ void AssStyleStorage::Load(agi::fs::path const& filename) {
 	try {
 		auto in = agi::io::Open(file);
 		for (auto const& line : agi::line_iterator<std::string>(*in)) {
+			if (agi::ass::AddStyleHeader(Info, line)) continue;
 			try {
 				style.emplace_back(std::make_unique<AssStyle>(line));
 			} catch(...) {
@@ -81,6 +90,7 @@ void AssStyleStorage::LoadCatalog(std::string_view catalogname) {
 }
 
 void AssStyleStorage::Delete(int idx) {
+	agi::ass::RemoveStyleProperties(Info, style[idx]->name);
 	style.erase(style.begin() + idx);
 }
 
@@ -114,8 +124,12 @@ bool AssStyleStorage::CatalogExists(std::string_view catalogname) {
 
 void AssStyleStorage::ReplaceIntoFile(AssFile &file) {
 	for (auto const& s : style) {
-		delete file.GetStyle(s->name);
+		if (auto existing = file.GetStyle(s->name)) {
+			agi::ass::RemoveStyleProperties(file.Info, existing->name);
+			delete existing;
+		}
 		file.Styles.push_back(*new AssStyle(*s));
+		agi::ass::CopyStyleProperties(Info, s->name, file.Info, s->name);
 	}
 }
 

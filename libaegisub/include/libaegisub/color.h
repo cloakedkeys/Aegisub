@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -37,5 +39,25 @@ namespace agi {
 		std::string GetRgbFormatted() const;
 
 		operator std::string() const { return GetRgbFormatted(); }
+	};
+
+	/// A color with 16 bits per component, as used for HDR. Transparency always has 8 bits.
+	struct Color16 {
+		uint16_t r = 0;
+		uint16_t g = 0;
+		uint16_t b = 0;
+
+		Color16() = default;
+		constexpr Color16(uint16_t r, uint16_t g, uint16_t b) : r(r), g(g), b(b) { }
+		/// Same color with more bits
+		explicit constexpr Color16(Color const& color) : r(color.r * 257), g(color.g * 257), b(color.b * 257) { }
+		/// Parse &HBBBBGGGGRRRR&. Everything apart from the digits is optional, but there have to be exactly 12.
+		static std::optional<Color16> Parse(std::string_view str);
+
+		bool operator==(Color16 const&) const noexcept = default;
+
+		/// Closest color with 8 bits
+		Color ToColor(unsigned char alpha = 0) const;
+		std::string GetAssFormatted() const;
 	};
 }

@@ -59,6 +59,9 @@ class DialogStyleEditor final : public wxDialog {
 	/// the style
 	bool is_new = false;
 
+	/// Name of the style a new one is a copy of, or empty
+	std::string copied_from;
+
 	bool updating = false;
 
 	/// The style currently being edited

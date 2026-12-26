@@ -36,6 +36,7 @@
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
+#include "ass_info.h"
 #include "ass_style.h"
 #include "ass_style_storage.h"
 #include "colour_button.h"
@@ -50,6 +51,7 @@
 #include "utils.h"
 #include "validators.h"
 
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
 
 #include <algorithm>
@@ -132,6 +134,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 {
 	if (new_name.size()) {
 		is_new = true;
+		copied_from = style->name;
 		style = this->style = new AssStyle(*style);
 		style->name = new_name;
 	}
@@ -458,6 +461,23 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 
 		UpdateWorkStyle();
 
+		auto& info = store ? store->Info : c->ass->Info;
+		bool info_changed = false;
+		if (!is_new)
+			info_changed = agi::ass::RenameStyleProperties(info, style->name, new_name);
+		else if (!copied_from.empty())
+			info_changed = agi::ass::CopyStyleProperties(info, copied_from, info, new_name);
+
+		// A color with 16 bits would be used instead of the one just chosen
+		auto check_color = [&](agi::Color const& old_color, agi::Color const& new_color, agi::ass::StyleProperty property) {
+			if (agi::Color16(old_color) != agi::Color16(new_color))
+				info_changed |= agi::ass::SetStyleProperty(info, property, new_name, "");
+		};
+		check_color(style->primary, work->primary, agi::ass::StyleProperty::PrimaryColour16);
+		check_color(style->secondary, work->secondary, agi::ass::StyleProperty::SecondaryColour16);
+		check_color(style->outline, work->outline, agi::ass::StyleProperty::OutlineColour16);
+		check_color(style->shadow, work->shadow, agi::ass::StyleProperty::BackColour16);
+
 		*style = *work;
 		style->UpdateData();
 		if (is_new) {
@@ -468,7 +488,9 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 			is_new = false;
 		}
 		if (!store)
-			c->ass->Commit(_("style change"), AssFile::COMMIT_STYLES | (did_rename ? AssFile::COMMIT_DIAG_FULL : 0));
+			c->ass->Commit(_("style change"), AssFile::COMMIT_STYLES
+				| (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0)
+				| (did_rename ? AssFile::COMMIT_DIAG_FULL : 0));
 
 		// Update preview
 		if (!close) SubsPreview->SetStyle(*style);

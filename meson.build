@@ -153,7 +153,7 @@ libass_dep = dependency('libass', version: '>=0.9.7',
                             'freetype2:png=disabled',
                             'harfbuzz:png=disabled',
                         ])
-if libass_dep.type_name() != 'internal' and not cc.has_function('ass_track_color_to_sdr', dependencies: libass_dep)
+if libass_dep.type_name() != 'internal' and not cc.has_function('ass_track_get_event_role', dependencies: libass_dep)
     error('This libass is too old, or not the fork with ASS_Compositor. Add libass to --force-fallback-for to use the one from subprojects/libass.wrap.')
 endif
 deps += libass_dep

@@ -42,6 +42,7 @@ tests_src = [
     'tests/path.cpp',
     'tests/signals.cpp',
     'tests/split.cpp',
+    'tests/style_header.cpp',
     'tests/syntax_highlight.cpp',
     'tests/thesaurus.cpp',
     'tests/time.cpp',
