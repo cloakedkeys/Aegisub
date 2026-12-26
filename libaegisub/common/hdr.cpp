@@ -22,7 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <memory>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -126,6 +126,11 @@ double pq_to_linear(double value) {
 constexpr double HLG_PEAK = 1000, HLG_GAMMA = 1.2;
 constexpr double HLG_A = 0.17883277, HLG_B = 0.28466892, HLG_C = 0.55991073;
 
+double linear_to_pq(double value) {
+	double const x = std::pow(value / 10000, 2610 / 16384.);
+	return std::pow((3424 / 4096. + 2413 / 128. * x) / (1 + 2392 / 128. * x), 2523 / 32.);
+}
+
 double hlg_to_scene(double value) {
 	return value > 0.5 ? (std::exp((value - HLG_C) / HLG_A) + HLG_B) / 12 : value * value / 3;
 }
@@ -171,6 +176,11 @@ void upsample_row(const float *src, float *dst, int width, bool centered) {
 	}
 }
 
+/// Multiply values from 0 to 65535 as if they were from 0 to 1
+inline uint32_t multiply(uint32_t a, uint32_t b) {
+	return (uint64_t(a) * b + 32767) / 65535;
+}
+
 inline uint16_t to_16bit(float value) {
 	return static_cast<uint16_t>(std::clamp(value, 0.f, 65535.f) + 0.5f);
 }
@@ -180,6 +190,10 @@ namespace agi::hdr {
 bool ColorInfo::IsSupported() const {
 	double kr, kb;
 	return (transfer == TRANSFER_PQ || transfer == TRANSFER_HLG) && (matrix == 0 || get_coefficients(matrix, kr, kb));
+}
+
+bool IsKnownPrimaries(int primaries) {
+	return get_primaries(primaries) != nullptr;
 }
 
 bool GetPrimariesMatrix(int from, int to, Matrix &result) {
@@ -369,5 +383,150 @@ void ToneMapper::Convert(const uint16_t *rgb, uint8_t *bgr0, size_t pixels) cons
 			bgr0[2 - c] = encode[sqrt_index(matrix[c][0] * r + matrix[c][1] * g + matrix[c][2] * b)];
 		bgr0[3] = 0;
 	}
+}
+std::shared_ptr<const ToneMapper> GetToneMapper(ColorInfo const& color) {
+	static std::mutex mutex;
+	static std::shared_ptr<const ToneMapper> last;
+	std::lock_guard<std::mutex> lock(mutex);
+	if (!last || last->GetColorInfo() != color)
+		last = std::make_shared<ToneMapper>(color);
+	return last;
+}
+
+ColorConverter::ColorConverter(int from_primaries, int from_transfer, int to_primaries, int to_transfer, double white)
+: from(from_transfer)
+, to(to_transfer)
+, is_needed(from_primaries != to_primaries || from_transfer != to_transfer)
+, white(white)
+{
+	GetPrimariesMatrix(from_primaries, to_primaries, matrix);
+	auto get_luma = [](int primaries) {
+		auto const known = get_primaries(primaries);
+		return rgb_to_xyz(known ? *known : *get_primaries(1))[1];
+	};
+	luma_from = get_luma(from_primaries);
+	luma_to = get_luma(to_primaries);
+}
+
+void ColorConverter::Convert(float (&rgb)[3]) const {
+	if (!is_needed) return;
+
+	auto get_luminance = [](std::array<double, 3> const& color, std::array<double, 3> const& luma) {
+		return color[0] * luma[0] + color[1] * luma[1] + color[2] * luma[2];
+	};
+
+	// To cd/m^2
+	std::array<double, 3> color;
+	for (int i = 0; i < 3; ++i) {
+		double const value = std::clamp(rgb[i], 0.f, 1.f);
+		switch (from) {
+			case TRANSFER_PQ:     color[i] = pq_to_linear(value); break;
+			case TRANSFER_HLG:    color[i] = hlg_to_scene(value); break;
+			case TRANSFER_LINEAR: color[i] = value * white; break;
+			default:              color[i] = srgb_to_linear(value) * white; break;
+		}
+	}
+	if (from == TRANSFER_HLG) {
+		double const luminance = get_luminance(color, luma_from);
+		double const factor = luminance > 0 ? HLG_PEAK * std::pow(luminance, HLG_GAMMA - 1) : 0;
+		for (auto& value : color) value *= factor;
+	}
+
+	std::array<double, 3> result;
+	for (int i = 0; i < 3; ++i)
+		result[i] = std::max(matrix[i][0] * color[0] + matrix[i][1] * color[1] + matrix[i][2] * color[2], 0.);
+
+	if (to == TRANSFER_HLG) {
+		double const luminance = get_luminance(result, luma_to) / HLG_PEAK;
+		double const factor = luminance > 0 ? std::pow(luminance, 1 / HLG_GAMMA - 1) / HLG_PEAK : 0;
+		for (auto& value : result) value *= factor;
+	}
+	for (int i = 0; i < 3; ++i) {
+		double value = result[i];
+		switch (to) {
+			case TRANSFER_PQ:     value = linear_to_pq(std::min(value, 10000.)); break;
+			case TRANSFER_HLG:    value = scene_to_hlg(value); break;
+			case TRANSFER_LINEAR: value /= white; break;
+			default:              value = linear_to_srgb(value / white); break;
+		}
+		rgb[i] = std::clamp(value, 0., 1.);
+	}
+}
+
+void DialogueLayer::DrawSigns(std::vector<Region> const& regions, uint16_t *rgb, int frame_width, int frame_height, ToneMapper const& mapper) {
+	// Only the area with dialogue is needed
+	int left = frame_width, top = frame_height, right = 0, bottom = 0;
+	for (auto const& region : regions) {
+		if (!region.is_dialogue) continue;
+		left = std::min(left, region.x);
+		top = std::min(top, region.y);
+		right = std::max(right, region.x + region.width);
+		bottom = std::max(bottom, region.y + region.height);
+	}
+	x = std::max(left, 0);
+	y = std::max(top, 0);
+	width = std::max(std::min(right, frame_width) - x, 0);
+	height = std::max(std::min(bottom, frame_height) - y, 0);
+	if (width == 0 || height == 0) width = height = 0;
+	pixels.assign(size_t(width) * height * 4, 0);
+
+	for (auto const& region : regions) {
+		int const start_x = std::max(region.x, 0), end_x = std::min(region.x + region.width, frame_width);
+		int const start_y = std::max(region.y, 0), end_y = std::min(region.y + region.height, frame_height);
+		if (start_x >= end_x || start_y >= end_y) continue;
+
+		ParallelFor(end_y - start_y, [&](int start, int end) {
+			for (int line = start_y + start; line < start_y + end; ++line) {
+				auto source = reinterpret_cast<const uint16_t *>(static_cast<const uint8_t *>(region.pixels)
+					+ (line - region.y) * region.stride) + (start_x - region.x) * 4;
+				bool const in_layer = line >= y && line < y + height;
+				auto const layer = in_layer ? &pixels[size_t(line - y) * width * 4] : nullptr;
+				auto video = rgb + (size_t(line) * frame_width + start_x) * 3;
+
+				for (int column = start_x; column < end_x; ++column, source += 4, video += 3) {
+					uint32_t const alpha = source[3], transparency = 65535 - alpha;
+					if (alpha == 0) continue;
+					auto const above = layer && column >= x && column < x + width ? layer + (column - x) * 4 : nullptr;
+
+					if (region.is_dialogue) {
+						for (int i = 0; i < 4; ++i)
+							above[i] = source[i] + multiply(above[i], transparency);
+						continue;
+					}
+
+					for (int i = 0; i < 3; ++i)
+						video[i] = source[i] + multiply(video[i], transparency);
+					if (!above || above[3] == 0) continue;
+
+					// This part of the sign covers dialogue. With S for the sign, D for
+					// dialogue and V for the video, it has to be S + (1 - Sa) * (D + (1 - Da) * V),
+					// which is Da * S + (1 - Sa) * D + (1 - Da) * (S + (1 - Sa) * V). The last
+					// part has just been drawn.
+					uint16_t color[3];
+					for (int i = 0; i < 3; ++i)
+						color[i] = std::min<uint32_t>((source[i] * 65535u + alpha / 2) / alpha, 65535);
+					uint8_t converted[4];
+					mapper.Convert(color, converted, 1);
+					uint32_t const covered = multiply(above[3], alpha);
+					for (int i = 0; i < 3; ++i)
+						above[i] = std::min(multiply(converted[2 - i] * 257, covered) + multiply(above[i], transparency), 65535u);
+				}
+			}
+		});
+	}
+}
+
+void DialogueLayer::Draw(uint8_t *bgr0, ptrdiff_t stride) const {
+	ParallelFor(height, [&](int start, int end) {
+		for (int line = start; line < end; ++line) {
+			auto source = &pixels[size_t(line) * width * 4];
+			auto dst = bgr0 + (y + line) * stride + x * 4;
+			for (int column = 0; column < width; ++column, source += 4, dst += 4) {
+				if (source[3] == 0) continue;
+				for (int i = 0; i < 3; ++i)
+					dst[2 - i] = (std::min(source[i] + multiply(dst[2 - i] * 257, 65535 - source[3]), 65535u) + 128) / 257;
+			}
+		}
+	});
 }
 }

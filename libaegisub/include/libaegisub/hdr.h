@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 /// Exact conversion of HDR video to RGB, and tone mapping for a preview in SDR.
@@ -28,6 +29,8 @@
 /// H.273, which are also used by FFmpeg.
 namespace agi::hdr {
 	enum {
+		TRANSFER_LINEAR = 8,
+		TRANSFER_SRGB = 13,
 		TRANSFER_PQ = 16,
 		TRANSFER_HLG = 18
 	};
@@ -52,6 +55,8 @@ namespace agi::hdr {
 	/// so colors are adapted (Bradford) if the white points are different.
 	/// @return False if the primaries aren't known. BT.709 is used instead then.
 	bool GetPrimariesMatrix(int from, int to, Matrix &result);
+
+	bool IsKnownPrimaries(int primaries);
 
 	/// A frame with 9 to 16 bits per component in planes of 16-bit integers
 	struct Planes {
@@ -95,6 +100,56 @@ namespace agi::hdr {
 
 		/// Convert pixels from R, G, B with 16 bits to B, G, R, 0 with 8 bits
 		void Convert(const uint16_t *rgb, uint8_t *bgr0, size_t pixels) const;
+	};
+
+	/// Get a tone mapper. The last one is kept, as creating the tables takes a while.
+	std::shared_ptr<const ToneMapper> GetToneMapper(ColorInfo const& color);
+
+	/// Converts colors between color spaces, given by primaries and one of the
+	/// transfer functions above
+	class ColorConverter {
+		int from = TRANSFER_SRGB;
+		int to = TRANSFER_SRGB;
+		bool is_needed = false;
+		double white = 203;
+		Matrix matrix;
+		std::array<double, 3> luma_from, luma_to;
+
+	public:
+		/// Doesn't change anything
+		ColorConverter() = default;
+		/// @param white Luminance of white in SDR in cd/m^2, for converting to HDR
+		ColorConverter(int from_primaries, int from_transfer, int to_primaries, int to_transfer, double white = 203);
+
+		explicit operator bool() const { return is_needed; }
+		/// Convert R, G and B from 0 to 1. Colors which don't exist in the target are clipped.
+		void Convert(float (&rgb)[3]) const;
+	};
+
+	/// Part of subtitles: premultiplied R, G, B and A with 16 bits
+	struct Region {
+		const void *pixels;
+		/// Distance between lines in bytes
+		ptrdiff_t stride;
+		int x, y, width, height;
+		/// Drawn after tone mapping, as it isn't part of the picture
+		bool is_dialogue;
+	};
+
+	/// Everything that is drawn after tone mapping
+	class DialogueLayer {
+		std::vector<uint16_t> pixels;
+		int x = 0, y = 0, width = 0, height = 0;
+
+	public:
+		/// Draw signs onto HDR video, and keep the dialogue for later. If signs are
+		/// above dialogue, the result is the same as if everything was drawn in order.
+		/// @param regions From back to front, signs in the color space of the video, dialogue in sRGB
+		/// @param rgb Video as from ToRGB()
+		void DrawSigns(std::vector<Region> const& regions, uint16_t *rgb, int frame_width, int frame_height, ToneMapper const& mapper);
+
+		/// Draw the dialogue after tone mapping
+		void Draw(uint8_t *bgr0, ptrdiff_t stride) const;
 	};
 
 	/// Call a function for parts of the range from 0 to count on several threads

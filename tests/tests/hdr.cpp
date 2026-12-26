@@ -300,6 +300,198 @@ TEST(lagi_hdr, tone_mapping) {
 	}
 }
 
+namespace {
+const int PQ = TRANSFER_PQ, HLG = TRANSFER_HLG, SRGB = TRANSFER_SRGB, LINEAR = TRANSFER_LINEAR;
+
+std::array<double, 3> convert(ColorConverter const& converter, std::array<double, 3> const& color) {
+	float rgb[] = {float(color[0]), float(color[1]), float(color[2])};
+	converter.Convert(rgb);
+	return {rgb[0], rgb[1], rgb[2]};
+}
+
+double pq(double luminance) {
+	const double x = std::pow(luminance / 10000, 0.1593017578125);
+	return std::pow((0.8359375 + 18.8515625 * x) / (1 + 18.6875 * x), 78.84375);
+}
+
+void expect_near(std::array<double, 3> const& expected, std::array<double, 3> const& color, double tolerance = 0.00002) {
+	for (int i = 0; i < 3; ++i) EXPECT_NEAR(expected[i], color[i], tolerance) << i << ": " << color[0] << " " << color[1] << " " << color[2];
+}
+}
+
+TEST(lagi_hdr, convert_color) {
+	// Exactly the same if nothing has to be converted
+	EXPECT_FALSE(ColorConverter());
+	EXPECT_FALSE(ColorConverter(9, PQ, 9, PQ));
+	for (float value : {0.f, 0.123456f, 0.75f, 1.f}) {
+		float rgb[] = {value, value / 2, 0};
+		ColorConverter(9, PQ, 9, PQ).Convert(rgb);
+		EXPECT_EQ(value, rgb[0]);
+		EXPECT_EQ(value / 2, rgb[1]);
+	}
+
+	// ITU-R BT.2408: white of SDR has 203 cd/m^2, which are 58 % in PQ and 75 % in HLG
+	EXPECT_TRUE(ColorConverter(1, SRGB, 9, PQ));
+	expect_near({0.58069, 0.58069, 0.58069}, convert({1, SRGB, 9, PQ}, {1, 1, 1}));
+	expect_near({0.75, 0.75, 0.75}, convert({1, SRGB, 9, HLG}, {1, 1, 1}), 0.0005);
+	expect_near({pq(100), pq(100), pq(100)}, convert({1, SRGB, 9, PQ, 100}, {1, 1, 1}));
+	expect_near({0, 0, 0}, convert({1, SRGB, 9, PQ}, {0, 0, 0}));
+	expect_near({pq(203 * 0.5), pq(203 * 0.5), pq(203 * 0.5)}, convert({1, LINEAR, 9, PQ}, {0.5, 0.5, 0.5}));
+
+	// Pure red of BT.709 in BT.2020, see ITU-R BT.2087
+	expect_near({pq(203 * 0.6274), pq(203 * 0.0691), pq(203 * 0.0164)}, convert({1, SRGB, 9, PQ}, {1, 0, 0}), 0.0002);
+	// Pure colors of BT.2020 are outside of BT.709
+	expect_near({1, 0, 0}, convert({9, SRGB, 1, SRGB}, {1, 0, 0}));
+	expect_near({1, 0, 0}, convert({12, SRGB, 1, SRGB}, {1, 0, 0}));
+
+	// The brightness of HLG depends on the luminance, which is 0.2627 for pure red
+	expect_near({pq(1000 * std::pow(0.2627, 0.2)), 0, 0}, convert({9, HLG, 9, PQ}, {1, 0, 0}), 0.0001);
+	expect_near({pq(1000 * std::pow(0.6780, 0.2)), 0, 0}, {convert({9, HLG, 9, PQ}, {0, 1, 0})[1], 0, 0}, 0.0001);
+	expect_near({pq(1000), pq(1000), pq(1000)}, convert({9, HLG, 9, PQ}, {1, 1, 1}));
+	// HLG can't be brighter
+	expect_near({1, 1, 1}, convert({9, PQ, 9, HLG}, {0.9, 0.9, 0.9}));
+}
+
+TEST(lagi_hdr, convert_color_back) {
+	const std::pair<int, int> spaces[] = {{9, PQ}, {9, HLG}, {12, PQ}, {12, HLG}, {11, PQ}, {9, SRGB}, {9, LINEAR}};
+	std::mt19937 random(3);
+	for (auto const& a : spaces) {
+		for (auto const& b : spaces) {
+			const ColorConverter there(a.first, a.second, b.first, b.second), back(b.first, b.second, a.first, a.second);
+			for (int i = 0; i < 200; ++i) {
+				// Not too bright and not too saturated, so that nothing is clipped. SDR ends at 203 cd/m^2.
+				const double max = a.second == PQ ? 0.55 : a.second == HLG ? 0.7 : a.second == LINEAR ? 0.8 : 0.9;
+				std::array<double, 3> color;
+				const double base = max * (random() % 1000 / 1000. * 0.7 + 0.2);
+				for (auto& value : color) value = base * (1 + random() % 100 / 1000.);
+				expect_near(color, convert(back, convert(there, color)), 0.0002);
+			}
+		}
+	}
+}
+
+namespace {
+/// An area of one color, given without premultiplication
+struct Area {
+	bool is_dialogue;
+	int x, y, width, height;
+	std::array<double, 3> color;
+	double alpha;
+};
+
+std::vector<uint8_t> draw(std::vector<Area> const& areas, std::vector<uint16_t> video, int width, int height, ToneMapper const& mapper) {
+	std::vector<std::vector<uint16_t>> pixels;
+	std::vector<Region> regions;
+	for (auto const& area : areas) {
+		// With padding
+		pixels.emplace_back((area.width + 3) * area.height * 4, 0xABCD);
+		for (int y = 0; y < area.height; ++y) {
+			for (int x = 0; x < area.width; ++x) {
+				auto pixel = &pixels.back()[(y * (area.width + 3) + x) * 4];
+				for (int i = 0; i < 3; ++i) pixel[i] = std::lround(area.color[i] * area.alpha * 65535);
+				pixel[3] = std::lround(area.alpha * 65535);
+			}
+		}
+	}
+	for (size_t i = 0; i < areas.size(); ++i)
+		regions.push_back({pixels[i].data(), (areas[i].width + 3) * 8, areas[i].x, areas[i].y, areas[i].width, areas[i].height, areas[i].is_dialogue});
+
+	// The layer is reused for all frames
+	static DialogueLayer layer;
+	layer.DrawSigns(regions, video.data(), width, height, mapper);
+	const int stride = width * 4 + 12;
+	std::vector<uint8_t> result(stride * height, 77);
+	for (int y = 0; y < height; ++y) mapper.Convert(&video[y * width * 3], &result[y * stride], width);
+	layer.Draw(result.data(), stride);
+	for (int y = 0; y < height; ++y)
+		for (int x = width * 4; x < stride; ++x) EXPECT_EQ(77, result[y * stride + x]);
+	return result;
+}
+
+/// Tone mapping of a color from 0 to 1, also with a result from 0 to 1
+std::array<double, 3> tone_map(ToneMapper const& mapper, std::array<double, 3> const& color) {
+	const uint16_t rgb[] = {uint16_t(std::lround(color[0] * 65535)), uint16_t(std::lround(color[1] * 65535)), uint16_t(std::lround(color[2] * 65535))};
+	uint8_t bgr[4];
+	mapper.Convert(rgb, bgr, 1);
+	return {bgr[2] / 255., bgr[1] / 255., bgr[0] / 255.};
+}
+}
+
+TEST(lagi_hdr, signs_and_dialogue) {
+	const ToneMapper mapper({9, 16, 9, false, 1000});
+	const std::array<double, 3> video{0.4, 0.5, 0.3}, sign{0.6, 0.45, 0.2}, dialogue{1, 0.8, 0.1};
+	std::vector<uint16_t> frame(8 * 8 * 3);
+	for (size_t i = 0; i < frame.size(); ++i) frame[i] = std::lround(video[i % 3] * 65535);
+
+	auto check = [&](std::vector<Area> const& areas, std::array<double, 3> const& expected) {
+		const auto result = draw(areas, frame, 8, 8, mapper);
+		const auto background = tone_map(mapper, video);
+		for (int i = 0; i < 3; ++i) {
+			EXPECT_NEAR(expected[i] * 255, result[(3 * 44 + 3 * 4) + 2 - i], 1) << i;
+			EXPECT_NEAR(background[i] * 255, result[2 - i], 0.01) << i;
+		}
+	};
+	auto mix = [](std::array<double, 3> const& a, std::array<double, 3> const& b, double alpha) {
+		std::array<double, 3> result;
+		for (int i = 0; i < 3; ++i) result[i] = a[i] * alpha + b[i] * (1 - alpha);
+		return result;
+	};
+	const auto sdr_video = tone_map(mapper, video), sdr_sign = tone_map(mapper, sign);
+	auto s = [&](double alpha) { return Area{false, 2, 2, 4, 4, sign, alpha}; };
+	auto d = [&](double alpha) { return Area{true, 2, 2, 4, 4, dialogue, alpha}; };
+
+	check({}, sdr_video);
+	// Signs are blended before tone mapping, dialogue after it
+	check({s(1)}, sdr_sign);
+	check({s(0.5)}, tone_map(mapper, mix(sign, video, 0.5)));
+	check({d(1)}, dialogue);
+	check({d(0.5)}, mix(dialogue, sdr_video, 0.5));
+	// Dialogue above a sign
+	check({s(1), d(1)}, dialogue);
+	check({s(1), d(0.25)}, mix(dialogue, sdr_sign, 0.25));
+	check({s(0.5), d(0.25)}, mix(dialogue, tone_map(mapper, mix(sign, video, 0.5)), 0.25));
+	// A sign above dialogue
+	check({d(1), s(1)}, sdr_sign);
+	check({d(1), s(0.5)}, mix(sdr_sign, dialogue, 0.5));
+	// With both being transparent, it's the formula of section 6.3 of the specification
+	for (double da : {0.2, 0.7}) {
+		for (double sa : {0.3, 0.9}) {
+			const auto below = tone_map(mapper, mix(sign, video, sa));
+			std::array<double, 3> expected;
+			for (int i = 0; i < 3; ++i)
+				expected[i] = da * sa * sdr_sign[i] + (1 - sa) * da * dialogue[i] + (1 - da) * below[i];
+			check({d(da), s(sa)}, expected);
+		}
+	}
+	// More layers
+	check({d(1), s(1), d(1)}, dialogue);
+	check({s(1), d(1), s(0.5), d(0.5)}, mix(dialogue, mix(sdr_sign, dialogue, 0.5), 0.5));
+}
+
+TEST(lagi_hdr, clipped_regions) {
+	const ToneMapper mapper({9, 16, 9});
+	const int width = 40, height = 50;
+	const std::vector<uint16_t> frame(width * height * 3, 0);
+	std::mt19937 random(4);
+	for (int i = 0; i < 200; ++i) {
+		// Also partly or completely outside of the frame
+		std::vector<Area> areas;
+		std::vector<int> expected(width * height, 0);
+		for (int j = random() % 4 + 1; j > 0; --j) {
+			Area area{random() % 2 == 0, int(random() % 60) - 15, int(random() % 70) - 15, int(random() % 50) + 1, int(random() % 60) + 1, {}, 1};
+			// Both are the same after tone mapping
+			area.color.fill(area.is_dialogue ? 1 : 0.7519);
+			areas.push_back(area);
+			for (int y = std::max(area.y, 0); y < std::min(area.y + area.height, height); ++y)
+				for (int x = std::max(area.x, 0); x < std::min(area.x + area.width, width); ++x) expected[y * width + x] = 255;
+		}
+		const auto result = draw(areas, frame, width, height, mapper);
+		for (int y = 0; y < height; ++y)
+			for (int x = 0; x < width; ++x)
+				ASSERT_NEAR(expected[y * width + x], result[y * (width * 4 + 12) + x * 4 + 1], 1) << x << " " << y;
+	}
+}
+
 TEST(lagi_hdr, parallel_for) {
 	for (int count : {0, 1, 15, 16, 1000, 2161}) {
 		std::vector<std::atomic<int>> calls(count);
