@@ -43,6 +43,7 @@ tests_src = [
     'tests/mru.cpp',
     'tests/option.cpp',
     'tests/path.cpp',
+    'tests/role_colors.cpp',
     'tests/signals.cpp',
     'tests/signs.cpp',
     'tests/split.cpp',

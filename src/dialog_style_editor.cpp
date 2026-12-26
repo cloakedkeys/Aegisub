@@ -42,17 +42,20 @@
 #include "colour_button.h"
 #include "compat.h"
 #include "dialogs.h"
+#include "format.h"
 #include "help_button.h"
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
 #include "persist_location.h"
 #include "selection_controller.h"
+#include "signs.h"
 #include "subs_preview.h"
 #include "utils.h"
 #include "validators.h"
 
 #include <libaegisub/ass/color_header.h>
+#include <libaegisub/ass/role_colors.h>
 #include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/split.h>
@@ -64,6 +67,7 @@
 #include <wx/button.h>
 #include <wx/checkbox.h>
 #include <wx/msgdlg.h>
+#include <wx/richmsgdlg.h>
 #include <wx/sizer.h>
 #include <wx/spinctrl.h>
 #include <wx/statbox.h>
@@ -153,6 +157,8 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 		agi::ass::CopyStyleProperties(info, style->name, work_info, "Default");
 	for (auto header : agi::ass::color_headers)
 		agi::ass::SetColorHeader(work_info, header, agi::ass::GetColorHeader(c->ass->Info, header));
+
+	applied_role = agi::ass::GetStyleProperty(work_info, StyleProperty::Role, "Default");
 
 	if (new_name.size()) {
 		is_new = true;
@@ -526,6 +532,11 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 				return show_error(control, _("Colors with 16 bits need exactly 12 digits from 0 to F: &HBBBBGGGGRRRR&"));
 		}
 
+		// Before anything is changed, as the user can still cancel
+		UpdateWorkStyle();
+		auto conversion = AskToConvertColors();
+		if (!conversion) return;
+
 		// Style name change
 		bool did_rename = false;
 		if (work->name != new_name) {
@@ -545,12 +556,25 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 						renamer.Replace();
 					}
 				}
+				// The lines don't use this style anymore
+				if (!did_rename) conversion->lines.clear();
 			}
 
 			work->name = new_name;
 		}
 
 		UpdateWorkStyle();
+		if (conversion->style_is_sign)
+			ConvertStyleColors(*conversion->style_is_sign);
+		if (!conversion->lines.empty()) {
+			auto const converter = agi::ass::RoleColorConverter::ForScript(work_info);
+			agi::ass::RoleColorConverter::Result result;
+			for (auto& line : c->ass->Events) {
+				if (auto it = conversion->lines.find(&line); it != conversion->lines.end())
+					line.Text = converter.ConvertTags(line.Text.get(), it->second, result);
+			}
+		}
+		applied_role = agi::ass::GetStyleProperty(work_info, StyleProperty::Role, "Default");
 
 		auto& info = store ? store->Info : c->ass->Info;
 		bool info_changed = false;
@@ -570,7 +594,7 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 		if (!store)
 			c->ass->Commit(_("style change"), AssFile::COMMIT_STYLES
 				| (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0)
-				| (did_rename ? AssFile::COMMIT_DIAG_FULL : 0));
+				| (did_rename ? AssFile::COMMIT_DIAG_FULL : conversion->lines.empty() ? 0 : AssFile::COMMIT_DIAG_TEXT));
 
 		// Update preview
 		if (!close) SubsPreview->SetStyle(*style, work_info);
@@ -641,6 +665,73 @@ void DialogStyleEditor::ShowHDRPicker(size_t i) {
 	Colors16[i]->ChangeValue(old_text);
 	agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", color16 ? color16->GetAssFormatted() : "");
 	SubsPreview->SetStyle(*work, work_info);
+}
+
+std::optional<DialogStyleEditor::RoleConversion> DialogStyleEditor::AskToConvertColors() {
+	RoleConversion result;
+	auto const new_role = agi::ass::GetStyleProperty(work_info, StyleProperty::Role, "Default");
+	if (store || boost::iequals(new_role, applied_role)
+		|| !agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer)))
+		return result;
+
+	auto const converter = agi::ass::RoleColorConverter::ForScript(work_info);
+	auto change = GetStyleRoleChange(c->ass->Info, c->ass->Styles, c->ass->Events, style->name, new_role);
+	// No line can use a new style yet
+	if (is_new) {
+		change.lines.clear();
+		if (new_role.empty()) change.is_sign.reset();
+	}
+
+	// Only ask if something would really change
+	if (change.is_sign) {
+		agi::ass::RoleColorConverter::Result colors;
+		for (size_t i = 0; i < color_properties.size(); ++i) {
+			auto color = *GetWorkColors()[i];
+			auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(work_info, color_properties[i], "Default"));
+			converter.ConvertStyleColor(color, color16, *change.is_sign, colors);
+		}
+		if (colors.converted) result.style_is_sign = change.is_sign;
+	}
+	for (auto [line, is_sign] : change.lines) {
+		agi::ass::RoleColorConverter::Result colors;
+		converter.ConvertTags(line->Text.get(), is_sign, colors);
+		if (colors.converted) result.lines.emplace(line, is_sign);
+	}
+	int const count = result.lines.size();
+	if (!result.style_is_sign && !count) return result;
+
+	wxRichMessageDialog dialog(this, result.style_is_sign
+			? _("The role of this style has changed. Convert its colors, so that they still look the same?")
+			: fmt_plural(count, "One line has another role now. Convert its colors, so that they still look the same?",
+				"%d lines have another role now. Convert their colors, so that they still look the same?", count),
+		_("Convert colors"), wxYES_NO | wxCANCEL | wxICON_QUESTION | wxCENTER);
+	if (result.style_is_sign && count)
+		dialog.ShowCheckBox(fmt_plural(count, "Also convert the color tags of one line", "Also convert the color tags of %d lines", count), true);
+
+	switch (dialog.ShowModal()) {
+		case wxID_YES:
+			if (result.style_is_sign && count && !dialog.IsCheckBoxChecked()) result.lines.clear();
+			return result;
+		case wxID_NO:
+			return RoleConversion{};
+		default:
+			return std::nullopt;
+	}
+}
+
+void DialogStyleEditor::ConvertStyleColors(bool is_sign) {
+	auto const converter = agi::ass::RoleColorConverter::ForScript(work_info);
+	agi::ass::RoleColorConverter::Result result;
+	for (size_t i = 0; i < color_properties.size(); ++i) {
+		auto& color = *GetWorkColors()[i];
+		auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(work_info, color_properties[i], "Default"));
+		converter.ConvertStyleColor(color, color16, is_sign, result);
+
+		auto const value = color16 ? color16->GetAssFormatted() : "";
+		agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", value);
+		Colors[i]->SetColor(color);
+		if (Colors16[i]) Colors16[i]->ChangeValue(to_wx(value));
+	}
 }
 
 void DialogStyleEditor::UpdateWorkStyle() {

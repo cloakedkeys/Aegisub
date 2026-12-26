@@ -262,6 +262,69 @@ TEST(lagi_signs, comments) {
 	EXPECT_TRUE(script.events.back().Comment == false && std::next(script.events.begin())->Comment);
 }
 
+TEST(lagi_signs, style_role_change) {
+	Script script;
+	script.AddStyle("Default");
+	script.AddStyle("Sign");
+	script.AddLine("1", "Sign");
+	script.AddLine("{\\pos(1,2)}2", "Sign");
+	script.AddLine("{ts}3", "*Sign");
+	script.AddLine("{dialogue}4", "Sign");
+	script.AddLine("5", "Sign", true);
+	script.AddLine("6");
+	script.AddLine("7", "Missing");
+
+	auto get = [&](std::string_view style, std::string_view role) {
+		auto const change = GetStyleRoleChange(script.info, script.styles, script.events, style, role);
+		std::string result = !change.is_sign ? "?" : *change.is_sign ? "sign" : "dialogue";
+		for (auto const& line : script.events) {
+			if (auto it = change.lines.find(&line); it != change.lines.end())
+				result += " " + line.Text.get() + (it->second ? "=sign" : "=dialogue");
+		}
+		return result;
+	};
+	EXPECT_EQ("sign 1=sign 5=sign", get("Sign", "Typesetting"));
+	EXPECT_EQ("dialogue {\\pos(1,2)}2=dialogue", get("Sign", "Dialogue"));
+	EXPECT_EQ("?", get("Sign", ""));
+	EXPECT_EQ("?", get("Default", ""));
+	// Also used by lines whose style doesn't exist
+	EXPECT_EQ("sign 6=sign 7=sign", get("Default", "typesetting"));
+	EXPECT_EQ("?", get("Unused", ""));
+
+	script.info.emplace_back("Style Role", "Typesetting=Sign");
+	EXPECT_EQ("? 1=dialogue 5=dialogue", get("Sign", ""));
+	EXPECT_EQ("dialogue 1=dialogue {\\pos(1,2)}2=dialogue 5=dialogue", get("Sign", "Dialogue"));
+	EXPECT_EQ("?", get("Sign", "Typesetting"));
+
+	// All lines are signs already, so the colors of the style are HDR already
+	script.AddStyle("Positioned");
+	script.AddLine("{\\pos(1,2)}8", "Positioned");
+	EXPECT_EQ("?", get("Positioned", "Typesetting"));
+	EXPECT_EQ("dialogue {\\pos(1,2)}8=dialogue", get("Positioned", "Dialogue"));
+	EXPECT_EQ("sign", get("Unused", "Typesetting"));
+
+	// All lines with the default style are signs, but another one uses it as well
+	Script missing;
+	missing.AddStyle("Default");
+	missing.info.emplace_back("Style Role", "Typesetting=Default");
+	missing.AddLine("{\\pos(1,2)}1");
+	EXPECT_FALSE(GetStyleRoleChange(missing.info, missing.styles, missing.events, "Default", "").is_sign);
+	missing.info.back().SetValue("Dialogue=Default");
+	EXPECT_EQ(true, GetStyleRoleChange(missing.info, missing.styles, missing.events, "Default", "").is_sign);
+	missing.AddLine("2", "Missing");
+	EXPECT_FALSE(GetStyleRoleChange(missing.info, missing.styles, missing.events, "Default", "").is_sign);
+
+	// Comments aren't shown, so they don't count for the style
+	Script signs;
+	signs.AddStyle("Sign");
+	signs.info.emplace_back("Style Role", "Dialogue=Sign");
+	signs.AddLine("{\\pos(1,2)}1", "Sign");
+	signs.AddLine("2", "Sign", true);
+	auto const change = GetStyleRoleChange(signs.info, signs.styles, signs.events, "Sign", "");
+	EXPECT_EQ(true, change.is_sign);
+	EXPECT_EQ(1u, change.lines.size());
+}
+
 TEST(lagi_signs, styles) {
 	double const gray = pq(0x80 / 255.);
 	Script script;

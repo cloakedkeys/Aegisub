@@ -18,8 +18,10 @@
 
 #include "ass_file.h"
 
+#include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 /// Signs are all lines libass doesn't treat as dialogue. In scripts for HDR, only
@@ -28,6 +30,18 @@
 /// Get all signs
 /// @param include_comments Also get comments which would be signs otherwise
 std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, bool include_comments = false);
+
+struct StyleRoleChange {
+	/// All lines which have another role afterwards, also comments, and whether they are signs then
+	std::map<const AssDialogue *, bool> lines;
+	/// Is the style itself for signs (true) or dialogue (false) afterwards? Empty if this
+	/// doesn't change, or if the role is automatic and both kinds of lines use the style.
+	std::optional<bool> is_sign;
+};
+
+/// Find out what happens if the role of a style is changed
+/// @param new_role "Dialogue", "Typesetting", or empty for the automatic one
+StyleRoleChange GetStyleRoleChange(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, std::string_view style, std::string_view new_role);
 
 /// Get the names of all groups in a script which can be hidden. The first ones are
 /// always "Dialogue" and "Signs", for everything without another group. This is

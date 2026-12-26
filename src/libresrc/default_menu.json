@@ -51,7 +51,9 @@
         { "command" : "edit/group/signs" },
         { "command" : "edit/group/songs" },
         { "command" : "edit/group/logos" },
-        { "command" : "edit/group/other" }
+        { "command" : "edit/group/other" },
+        {},
+        { "command" : "edit/color/match_role" }
     ],
     "main/subtitle/sort lines" : [
         { "command" : "grid/sort/start" },

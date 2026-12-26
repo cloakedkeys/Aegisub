@@ -32,11 +32,14 @@
 #include "ass_info.h"
 
 #include <array>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <wx/dialog.h>
 
+class AssDialogue;
 class AssStyle;
 class AssStyleStorage;
 class ColourButton;
@@ -78,6 +81,9 @@ class DialogStyleEditor final : public wxDialog {
 	/// "Default". The headers with the colors of the script are only for the preview.
 	std::vector<AssInfo> work_info;
 
+	/// Role when the colors of the style were last known to match it
+	std::string applied_role;
+
 	/// The style storage style is in, if applicable
 	AssStyleStorage *store;
 
@@ -113,6 +119,18 @@ class DialogStyleEditor final : public wxDialog {
 	void OnColor16Change(size_t i);
 	/// Choose a color for signs in scripts for HDR
 	void ShowHDRPicker(size_t i);
+
+	/// What has to be converted, as the role was changed in a script for HDR
+	struct RoleConversion {
+		/// Role of the style if its colors should be converted
+		std::optional<bool> style_is_sign;
+		/// Lines whose tags should be converted, and whether they are signs
+		std::map<const AssDialogue *, bool> lines;
+	};
+	/// Ask what should be converted, if there is anything
+	/// @return Nothing if the user cancelled
+	std::optional<RoleConversion> AskToConvertColors();
+	void ConvertStyleColors(bool is_sign);
 	void OnChildFocus(wxChildFocusEvent &event);
 	void OnCommandPreviewUpdate(wxCommandEvent &event);
 

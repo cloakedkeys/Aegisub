@@ -2,6 +2,7 @@ libaegisub_src = [
     'ass/color_header.cpp',
     'ass/dialogue_parser.cpp',
     'ass/karaoke.cpp',
+    'ass/role_colors.cpp',
     'ass/string_codec.cpp',
     'ass/style_header.cpp',
     'ass/time.cpp',

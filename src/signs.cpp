@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <memory>
+#include <set>
 #include <string>
 
 extern "C" {
@@ -270,6 +271,44 @@ std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, Entr
 			signs.push_back(lines[i]);
 	}
 	return signs;
+}
+
+StyleRoleChange GetStyleRoleChange(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, std::string_view style, std::string_view new_role) {
+	auto new_info = info;
+	agi::ass::SetStyleProperty(new_info, StyleProperty::Role, style, new_role);
+	auto const old_list = GetSigns(info, styles, events, true), new_list = GetSigns(new_info, styles, events, true);
+	std::set<const AssDialogue *> const old_signs(old_list.begin(), old_list.end()), new_signs(new_list.begin(), new_list.end());
+
+	auto uses_style = [&](AssDialogue const& line) {
+		std::string const& name = line.Style.get();
+		if (agi::ass::IsSameStyle(name, style)) return true;
+		// The default style is also used if the one of a line doesn't exist
+		return agi::ass::IsSameStyle(style, "Default") && std::none_of(styles.begin(), styles.end(),
+			[&](AssStyle const& other) { return agi::ass::IsSameStyle(other.name, name); });
+	};
+	auto get_role = [&](std::string_view role, std::set<const AssDialogue *> const& signs) -> std::optional<bool> {
+		// Single lines can still have a marker with the other role, but the style is made for this one
+		if (!role.empty()) return boost::iequals(role, "Typesetting");
+		std::optional<bool> result;
+		for (auto const& line : events) {
+			if (line.Comment || !uses_style(line)) continue;
+			bool const is_sign = signs.contains(&line);
+			if (result && *result != is_sign) return {};
+			result = is_sign;
+		}
+		return result;
+	};
+
+	StyleRoleChange result;
+	for (auto const& line : events) {
+		bool const is_sign = new_signs.contains(&line);
+		if (is_sign != old_signs.contains(&line))
+			result.lines.emplace(&line, is_sign);
+	}
+	result.is_sign = get_role(new_role, new_signs);
+	if (result.is_sign == get_role(agi::ass::GetStyleProperty(info, StyleProperty::Role, style), old_signs))
+		result.is_sign.reset();
+	return result;
 }
 
 std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssDialogue> const& events) {
