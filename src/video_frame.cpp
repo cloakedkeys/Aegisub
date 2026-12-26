@@ -17,8 +17,6 @@
 #include "video_frame.h"
 
 #include <boost/gil.hpp>
-#include <memory>
-#include <mutex>
 #include <wx/image.h>
 
 namespace {
@@ -38,17 +36,7 @@ namespace {
 void ToneMap(VideoFrame &frame) {
 	if (frame.hdr.empty()) return;
 
-	// The tables only change with the video
-	static std::mutex mutex;
-	static std::shared_ptr<const agi::hdr::ToneMapper> cached;
-	std::shared_ptr<const agi::hdr::ToneMapper> mapper;
-	{
-		std::lock_guard<std::mutex> lock(mutex);
-		if (!cached || cached->GetColorInfo() != frame.hdr_color)
-			cached = std::make_shared<agi::hdr::ToneMapper>(frame.hdr_color);
-		mapper = cached;
-	}
-
+	auto const mapper = agi::hdr::GetToneMapper(frame.color);
 	frame.pitch = frame.width * 4;
 	frame.flipped = false;
 	frame.data.resize(size_t(frame.pitch) * frame.height);

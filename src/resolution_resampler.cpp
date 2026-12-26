@@ -18,19 +18,16 @@
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
-#include "ass_info.h"
 #include "ass_style.h"
 #include "utils.h"
 
 #include <libaegisub/exception.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/split.h>
-#include <libaegisub/string.h>
 #include <libaegisub/util.h>
 #include <libaegisub/ycbcr_conv.h>
 
 #include <algorithm>
-#include <boost/algorithm/string/predicate.hpp>
 #include <cmath>
 #include <wx/intl.h>
 
@@ -211,18 +208,7 @@ void ResampleResolution(AssFile *ass, ResampleSettings settings) {
 		}
 	}
 
-	// Colors for HDR, or which aren't made for a specific video, don't depend on a matrix
-	auto has_value = [&](std::string_view key, std::initializer_list<const char *> values) {
-		bool found = false;
-		// The last header wins
-		for (auto const& line : ass->Info) {
-			if (line.Key() == key)
-				found = std::any_of(values.begin(), values.end(),
-					[value = agi::Trim(line.Value())](const char *v) { return boost::iequals(value, v); });
-		}
-		return found;
-	};
-	if (has_value("Transfer Function", {"PQ", "HLG"}) || has_value("Color Match", {"Generic"}))
+	if (!ass->HasMatrixColors())
 		settings.matrix_conversion.reset();
 
 	// Compute the updated LayoutRes. When cropping or stretching, LayoutRes needs to be cropped/stretched accordingly,

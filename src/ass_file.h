@@ -137,7 +137,11 @@ public:
 	std::string_view GetScriptInfo(std::string_view key) const;
 	/// Set the value of a [Script Info] key. Adds it if it doesn't exist.
 	void SetScriptInfo(std::string_view key, std::string_view value);
-	/// Get the parsed value of the YCbCr Matrix header
+	/// Can colors depend on the YCbCr matrix of a video? This is wrong for scripts for
+	/// HDR, and for those which aren't made for a specific video.
+	bool HasMatrixColors() const;
+	/// Get the parsed value of the YCbCr Matrix header. If it's missing, but colors
+	/// don't depend on a matrix, the result is None.
 	agi::ycbcr::Header GetYCbCrMatrix() const;
 
 	/// @brief Add a new extradata entry
