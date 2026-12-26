@@ -103,6 +103,19 @@ TEST(lagi_hdr_picker, keeps_hue_and_saturation) {
 	EXPECT_NEAR(pq(0x8000 / 65535.), gray.brightness, 0.02);
 }
 
+TEST(lagi_hdr_picker, almost_gray) {
+	for (int transfer : {PQ, HLG}) {
+		PickerModel const model(9, transfer);
+		for (int i = 0; i < 65535; ++i) {
+			for (auto color : {Color16(i, i, i + 1), Color16(i, i + 1, i), Color16(i + 1, i, i), Color16(i, i + 1, i + 1)}) {
+				auto const picked = model.Get(color);
+				ASSERT_TRUE(picked.hue >= 0 && picked.hue < 1) << to_string(color) << " " << picked.hue;
+				ASSERT_TRUE(picked.saturation >= 0 && picked.saturation <= 1) << to_string(color) << " " << picked.saturation;
+			}
+		}
+	}
+}
+
 TEST(lagi_hdr_picker, slider) {
 	for (int transfer : {PQ, HLG}) {
 		PickerModel const model(9, transfer);

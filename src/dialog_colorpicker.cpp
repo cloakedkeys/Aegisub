@@ -1263,10 +1263,11 @@ public:
 class EyedropperPixels final : public wxControl {
 public:
 	static constexpr int size = 7;
+	using Colors = std::array<agi::Color, size * size>;
 
 private:
 	static constexpr int magnification = 8;
-	std::array<agi::Color, size * size> colors;
+	Colors colors;
 	wxPoint selected{size / 2, size / 2};
 	std::function<void (wxPoint)> on_select;
 
@@ -1302,7 +1303,7 @@ public:
 	: wxControl(parent, -1, wxDefaultPosition, wxDefaultSize, STATIC_BORDER_FLAG)
 	, on_select(std::move(on_select))
 	{
-		colors.fill(agi::Color(255, 255, 255));
+		Clear();
 		SetClientSize(size * magnification, size * magnification);
 		SetMinSize(GetSize());
 		SetMaxSize(GetSize());
@@ -1313,10 +1314,16 @@ public:
 	}
 
 	/// Show other pixels, and select the one in the middle
-	void SetPixels(std::array<agi::Color, size * size> const& new_colors) {
+	void SetPixels(Colors const& new_colors) {
 		colors = new_colors;
 		selected = {size / 2, size / 2};
 		Refresh(false);
+	}
+
+	void Clear() {
+		Colors white;
+		white.fill(agi::Color(255, 255, 255));
+		SetPixels(white);
 	}
 
 	wxPoint GetSelected() const { return selected - wxPoint(size / 2, size / 2); }
@@ -1399,6 +1406,8 @@ class DialogHDRColorPicker final : public wxDialog {
 
 	bool LoadVideo();
 	void MoveEyedropper(wxPoint screen_position);
+	/// There is nothing to choose from at the current position
+	void ClearEyedropper();
 	/// Choose the color at a distance from the pixel in the middle
 	void PickColor(wxPoint distance);
 
@@ -1431,7 +1440,7 @@ DialogHDRColorPicker::DialogHDRColorPicker(wxWindow *parent, const agi::Context 
 	area = new ColorPickerSpectrum(color_box, PickerDirection::HorzVert, wxSize(256, 256));
 	brightness_slider = new ColorPickerSpectrum(color_box, PickerDirection::Vert, wxSize(slider_width, 256));
 	alpha_slider = new ColorPickerSpectrum(color_box, PickerDirection::Vert, wxSize(slider_width, 256));
-	wxString tooltip = _(L"Brightness. The lines are at white of SDR (203 cd/m\u00B2)");
+	wxString tooltip = fmt_tl("Brightness. The lines are at white of SDR (%g cd/m\u00B2)", white);
 	tooltip += video_peak > 0 ? _(", and at the brightest possible color of the video.") : wxString(".");
 	brightness_slider->SetToolTip(tooltip);
 	alpha_slider->SetToolTip(_("Transparency"));
@@ -1454,7 +1463,7 @@ DialogHDRColorPicker::DialogHDRColorPicker(wxWindow *parent, const agi::Context 
 	ass_input->SetMinSize(ass_input->GetSizeFromTextSize(ass_input->GetTextExtent("&HDDDDDDDDDDDD&").GetWidth()));
 	color8_text = new wxStaticText(value_box, -1, "&&HDDDDDD&&");
 	range_text = new wxStaticText(value_box, -1, "BT.2020");
-	brightness_input->SetToolTip(_(L"Luminance of the brightest component in cd/m\u00B2. White of SDR has 203."));
+	brightness_input->SetToolTip(fmt_tl("Luminance of the brightest component in cd/m\u00B2. White of SDR has %g.", white));
 	ass_input->SetToolTip(_("Color with 16 bits for each component: blue, green and red"));
 	color8_text->SetToolTip(_("Used by players which don't support colors with 16 bits"));
 	range_text->SetToolTip(_("The smallest color space with this color. Colors outside of BT.709 don't exist in SDR."));
@@ -1510,7 +1519,7 @@ DialogHDRColorPicker::DialogHDRColorPicker(wxWindow *parent, const agi::Context 
 
 	brightness_image = make_slider([&](int y, unsigned char *rgb) {
 		auto shown = GetSDR(model.GetColor({0, 0, model.GetBrightness(y / 255.)}));
-		for (double mark : {203., video_peak}) {
+		for (double mark : {white, video_peak}) {
 			if (mark > 0 && y == std::lround(model.GetPosition(mark) * 255))
 				shown = shown.g > 127 ? agi::Color(0, 0, 0) : agi::Color(255, 255, 255);
 		}
@@ -1692,12 +1701,17 @@ bool DialogHDRColorPicker::LoadVideo() {
 
 void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 	auto const pixel = c->videoDisplay ? c->videoDisplay->GetVideoPixel(screen_position) : std::nullopt;
-	if (pixel && c->project->VideoProvider()->IsDolbyVisionOnly()) {
-		source = nullptr;
-		SetNote(_("This video only contains a picture for Dolby Vision (profile 5), so its real colors are unknown."));
-		return;
-	}
-	if (pixel && LoadVideo()) {
+	if (pixel) {
+		if (c->project->VideoProvider()->IsDolbyVisionOnly()) {
+			ClearEyedropper();
+			SetNote(_("This video only contains a picture for Dolby Vision (profile 5), so its real colors are unknown."));
+			return;
+		}
+		if (!LoadVideo()) {
+			ClearEyedropper();
+			SetNote(_("Failed to read this frame of the video."));
+			return;
+		}
 		source = &video;
 		source_pixel = *pixel;
 	}
@@ -1722,10 +1736,12 @@ void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 		source = &screen;
 		source_pixel = {size / 2, size / 2};
 	}
-	else
+	else {
+		ClearEyedropper();
 		return;
+	}
 
-	std::array<agi::Color, EyedropperPixels::size * EyedropperPixels::size> colors;
+	EyedropperPixels::Colors colors;
 	for (size_t i = 0; i < colors.size(); ++i) {
 		int const x = source_pixel.x + int(i) % EyedropperPixels::size - EyedropperPixels::size / 2;
 		int const y = source_pixel.y + int(i) / EyedropperPixels::size - EyedropperPixels::size / 2;
@@ -1733,6 +1749,11 @@ void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 			colors[i] = GetSDR(agi::hdr::ConvertColor(source->converter, agi::hdr::GetFrameColor(source->rgb.data(), source->width, source->height, x, y)));
 	}
 	eyedropper_pixels->SetPixels(colors);
+}
+
+void DialogHDRColorPicker::ClearEyedropper() {
+	source = nullptr;
+	eyedropper_pixels->Clear();
 }
 
 void DialogHDRColorPicker::PickColor(wxPoint distance) {

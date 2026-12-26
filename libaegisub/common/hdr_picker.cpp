@@ -73,8 +73,8 @@ PickerColor PickerModel::Get(Color16 color, PickerColor const& previous) const {
 
 	for (auto& value : rgb) value = std::pow(value / max, 1 / GAMMA);
 	result.saturation = 1 - std::min({rgb[0], rgb[1], rgb[2]});
-	// Shades of gray don't have a hue
-	if (color.r == color.g && color.g == color.b) {
+	// Shades of gray don't have a hue. Others can be so close to them that nothing is left after rounding.
+	if ((color.r == color.g && color.g == color.b) || !(result.saturation > 0)) {
 		result.saturation = 0;
 		return result;
 	}
