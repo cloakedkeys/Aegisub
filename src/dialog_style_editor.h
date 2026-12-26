@@ -43,6 +43,7 @@ class ColourButton;
 class PersistLocation;
 class SubtitlesPreview;
 class wxArrayString;
+class wxButton;
 class wxCheckBox;
 class wxChildFocusEvent;
 class wxComboBox;
@@ -86,6 +87,7 @@ class DialogStyleEditor final : public wxDialog {
 	std::array<ColourButton *, 4> Colors;
 	/// Colors with 16 bits, only for HDR. Otherwise these don't exist.
 	std::array<wxTextCtrl *, 4> Colors16{};
+	std::array<wxButton *, 4> HDRButtons{};
 	wxComboBox *FontName;
 	wxCheckBox *BoxBold;
 	wxCheckBox *BoxItalic;
@@ -109,6 +111,8 @@ class DialogStyleEditor final : public wxDialog {
 	std::array<agi::Color *, 4> GetWorkColors();
 
 	void OnColor16Change(size_t i);
+	/// Choose a color for signs in scripts for HDR
+	void ShowHDRPicker(size_t i);
 	void OnChildFocus(wxChildFocusEvent &event);
 	void OnCommandPreviewUpdate(wxCommandEvent &event);
 

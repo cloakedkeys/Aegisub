@@ -41,6 +41,7 @@
 #include "ass_style_storage.h"
 #include "colour_button.h"
 #include "compat.h"
+#include "dialogs.h"
 #include "help_button.h"
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
@@ -60,6 +61,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <wx/bmpbuttn.h>
+#include <wx/button.h>
 #include <wx/checkbox.h>
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
@@ -250,6 +252,23 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 			Colors16[i]->SetMinSize(Colors16[i]->GetSizeFromTextSize(Colors16[i]->GetTextExtent("&HDDDDDDDDDDDD&").GetWidth()));
 			Colors16[i]->SetToolTip(_("Color with 16 bits for HDR, like &HBBBBGGGGRRRR&. If it's empty, the color with 8 bits is used."));
 			Colors16[i]->Bind(wxEVT_TEXT, [=, this](wxCommandEvent&) { OnColor16Change(i); });
+
+			// Only colors of signs are HDR
+			auto is_enabled = [this](std::initializer_list<int> roles) {
+				return agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer))
+					&& std::find(roles.begin(), roles.end(), Role->GetSelection()) != roles.end();
+			};
+			HDRButtons[i] = new wxButton(ColorsSizerBox, -1, _("HDR..."), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+			HDRButtons[i]->SetToolTip(_("Choose an HDR color for signs. Colors of dialogue are always SDR."));
+			HDRButtons[i]->Bind(wxEVT_BUTTON, [=, this](wxCommandEvent&) { ShowHDRPicker(i); });
+			HDRButtons[i]->Bind(wxEVT_UPDATE_UI, [=](wxUpdateUIEvent &evt) { evt.Enable(is_enabled({0, 2})); });
+			// With the role "Automatic", both kinds of lines can use the style, so this stays the one for SDR
+			Colors[i]->Bind(wxEVT_BUTTON, [=, this](wxCommandEvent &evt) {
+				if (is_enabled({2}))
+					ShowHDRPicker(i);
+				else
+					evt.Skip();
+			});
 		}
 	}
 	for (int i = 0; i < 3; i++)
@@ -344,7 +363,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 
 	// Colors sizer
 	wxString colorLabels[] = { _("Primary"), _("Secondary"), _("Outline"), _("Shadow") };
-	auto colors16_sizer = new wxFlexGridSizer(3, 5, 5);
+	auto colors16_sizer = new wxFlexGridSizer(4, 5, 5);
 	colors16_sizer->AddGrowableCol(2, 1);
 	if (!show_colors16) ColorsSizer->AddStretchSpacer(1);
 	for (int i = 0; i < 4; ++i) {
@@ -352,6 +371,7 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 			colors16_sizer->Add(new wxStaticText(ColorsSizerBox, -1, colorLabels[i]), wxSizerFlags().CenterVertical());
 			colors16_sizer->Add(Colors[i], wxSizerFlags().CenterVertical());
 			colors16_sizer->Add(Colors16[i], wxSizerFlags().Expand());
+			colors16_sizer->Add(HDRButtons[i], wxSizerFlags().CenterVertical());
 			continue;
 		}
 		auto sizer = new wxBoxSizer(wxVERTICAL);
@@ -595,6 +615,31 @@ void DialogStyleEditor::OnColor16Change(size_t i) {
 		color = color16->ToColor(color.a);
 		Colors[i]->SetColor(color);
 	}
+	SubsPreview->SetStyle(*work, work_info);
+}
+
+void DialogStyleEditor::ShowHDRPicker(size_t i) {
+	UpdateWorkStyle();
+	auto const old_color = *GetWorkColors()[i];
+	auto const old_text = Colors16[i]->GetValue();
+	auto const color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(work_info, color_properties[i], "Default"));
+
+	auto set_alpha = [&](unsigned char alpha) {
+		auto& color = *GetWorkColors()[i];
+		color.a = alpha;
+		Colors[i]->SetColor(color);
+	};
+	bool const ok = GetHDRColorFromUser(this, c, color16.value_or(agi::Color16(old_color)), old_color.a, [&](agi::Color16 new_color, unsigned char alpha) {
+		set_alpha(alpha);
+		Colors16[i]->ChangeValue(to_wx(new_color.GetAssFormatted()));
+		OnColor16Change(i);
+	});
+	if (ok) return;
+
+	*GetWorkColors()[i] = old_color;
+	Colors[i]->SetColor(old_color);
+	Colors16[i]->ChangeValue(old_text);
+	agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", color16 ? color16->GetAssFormatted() : "");
 	SubsPreview->SetStyle(*work, work_info);
 }
 
