@@ -1,0 +1,341 @@
+// Copyright (c) 2026, cloakedkeys
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+//
+// Aegisub Project https://aegisub.org/
+
+#include <libaegisub/ass/style_header.h>
+
+#include <main.h>
+
+#include <ass/ass.h>
+
+#include <random>
+
+using namespace agi::ass;
+
+namespace {
+// Same interface as AssInfo
+class Line {
+	std::string key, value;
+
+public:
+	Line(std::string_view key, std::string_view value) : key(key), value(value) { }
+	std::string_view Key() const { return key; }
+	std::string_view Value() const { return value; }
+	void SetValue(std::string_view new_value) { value = new_value; }
+};
+
+using Lines = std::vector<Line>;
+
+std::string to_string(Lines const& lines) {
+	std::string str;
+	for (auto const& line : lines)
+		str.append(line.Key()).append(": ").append(line.Value()).append("\n");
+	return str;
+}
+
+const auto Role = StyleProperty::Role;
+const auto Group = StyleProperty::Group;
+const auto Colour = StyleProperty::PrimaryColour16;
+
+class LibassTrack {
+	ASS_Library *library = ass_library_init();
+	ASS_Track *track = nullptr;
+
+public:
+	LibassTrack() { ass_set_message_cb(library, [](int, const char *, va_list, void *) { }, nullptr); }
+
+	~LibassTrack() {
+		if (track) ass_free_track(track);
+		ass_library_done(library);
+	}
+
+	/// Each style has two events, the second one with a position
+	void Read(Lines const& lines, std::vector<std::string> const& styles) {
+		if (track) ass_free_track(track);
+		std::string script = "[Script Info]\n" + to_string(lines) + "[V4+ Styles]\nFormat: Name, Fontname\n";
+		for (auto const& style : styles)
+			script += "Style: " + style + ",Arial\n";
+		script += "[Events]\nFormat: Start, End, Style, Text\n";
+		for (auto const& style : styles)
+			for (auto text : {"Text", "{\\pos(1,2)}Text"})
+				script += "Dialogue: 0:00:00.00,0:00:01.00," + style + "," + text + "\n";
+		track = ass_read_memory(library, script.data(), script.size(), nullptr);
+	}
+
+	/// Get the role of a style, or an empty string if it has none
+	std::string Role(size_t style) {
+		if (ass_track_get_event_role(track, style * 2) == ASS_ROLE_TYPESETTING) return "Typesetting";
+		return ass_track_get_event_role(track, style * 2 + 1) == ASS_ROLE_DIALOGUE ? "Dialogue" : "";
+	}
+
+	bool IsInGroup(size_t style, std::string const& group) {
+		ass_track_set_group_hidden(track, group.c_str(), 1);
+		bool hidden = ass_track_is_event_hidden(track, style * 2) && ass_track_is_event_hidden(track, style * 2 + 1);
+		ass_track_set_group_hidden(track, group.c_str(), 0);
+		return hidden;
+	}
+};
+
+std::string lower(std::string str) {
+	for (auto& c : str)
+		if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+	return str;
+}
+}
+
+TEST(lagi_style_header, keys) {
+	for (auto property : style_properties)
+		EXPECT_TRUE(IsStyleHeaderKey(GetStyleHeaderKey(property)));
+	for (auto key : {"Style", "Style ", "Style role", "style Role", "Style Role ", "Role", "Style PrimaryColour", "Style Roles", ""})
+		EXPECT_FALSE(IsStyleHeaderKey(key)) << key;
+}
+
+TEST(lagi_style_header, valid_values) {
+	for (auto value : {"Dialogue", "typesetting", " \tTypesetting "})
+		EXPECT_TRUE(IsValidStyleProperty(Role, value)) << value;
+	for (auto value : {"", " ", "Default", "Sign", "Dialogue Typesetting", "Typesettin"})
+		EXPECT_FALSE(IsValidStyleProperty(Role, value)) << value;
+	for (auto value : {"Songs", " My group ", "a,b", "{"})
+		EXPECT_TRUE(IsValidStyleProperty(Group, value)) << value;
+	for (auto value : {"", " \t", "a=b", "a\\b", "a}", "a\nb"})
+		EXPECT_FALSE(IsValidStyleProperty(Group, value)) << value;
+	EXPECT_TRUE(IsValidStyleProperty(Colour, " &H8012A034C056& "));
+	EXPECT_FALSE(IsValidStyleProperty(Colour, "&H80A0C0&"));
+}
+
+TEST(lagi_style_header, same_style) {
+	EXPECT_TRUE(IsSameStyle("Sign", "Sign"));
+	EXPECT_TRUE(IsSameStyle("Sign", "**Sign"));
+	EXPECT_TRUE(IsSameStyle("*default", "DEFAULT"));
+	EXPECT_TRUE(IsSameStyle("", "*"));
+	EXPECT_FALSE(IsSameStyle("Sign", "sign"));
+	EXPECT_FALSE(IsSameStyle("Sign", "* Sign"));
+	EXPECT_FALSE(IsSameStyle("Default", "Default2"));
+}
+
+TEST(lagi_style_header, add_line) {
+	Lines lines;
+	EXPECT_TRUE(AddStyleHeader(lines, "Style Role:  Typesetting = Sign "));
+	EXPECT_TRUE(AddStyleHeader(lines, "Style Group:"));
+	for (auto line : {"Style: Sign,Arial", "Style Other: a=b", "Style Role", "", "Title: Style Role: a"})
+		EXPECT_FALSE(AddStyleHeader(lines, line)) << line;
+	EXPECT_EQ("Style Role: Typesetting = Sign \nStyle Group: \n", to_string(lines));
+}
+
+TEST(lagi_style_header, get) {
+	const Lines lines{
+		{"Style Role", "Typesetting=Sign,A=B"},
+		{"style Role", "Dialogue=Sign"},
+		{"Style Role", " typeSETTING \t= *Top , ,default"},
+		{"Style Role", "Dialogue=Top"},
+		{"Style Role", "Unknown=Top,Sign"},
+		{"Style Role", "Top"},
+		{"Style Group", "Opening song=Sign"},
+	};
+	EXPECT_EQ("Typesetting", GetStyleProperty(lines, Role, "Sign"));
+	EXPECT_EQ("Typesetting", GetStyleProperty(lines, Role, "A=B"));
+	EXPECT_EQ("Dialogue", GetStyleProperty(lines, Role, "Top"));
+	EXPECT_EQ("typeSETTING", GetStyleProperty(lines, Role, "Default"));
+	EXPECT_EQ("", GetStyleProperty(lines, Role, "sign"));
+	EXPECT_EQ("", GetStyleProperty(lines, Role, "B"));
+	EXPECT_EQ("Opening song", GetStyleProperty(lines, Group, "Sign"));
+	EXPECT_EQ("", GetStyleProperty(lines, Group, "Top"));
+	EXPECT_EQ("", GetStyleProperty(lines, Colour, "Sign"));
+}
+
+TEST(lagi_style_header, set) {
+	Lines lines{{"Title", "Test"}};
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Sign", "Typesetting"));
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Top", "typesetting"));
+	EXPECT_TRUE(SetStyleProperty(lines, Group, "Sign", "Songs"));
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "A=B", "Dialogue"));
+	EXPECT_EQ("Title: Test\nStyle Role: Typesetting=Sign,Top\nStyle Role: Dialogue=A=B\nStyle Group: Songs=Sign\n", to_string(lines));
+
+	// Same value
+	EXPECT_FALSE(SetStyleProperty(lines, Role, "Sign", "TYPESETTING"));
+	EXPECT_FALSE(SetStyleProperty(lines, Role, "Other", ""));
+	// Invalid value
+	EXPECT_FALSE(SetStyleProperty(lines, Role, "Sign", "Sign"));
+	EXPECT_FALSE(SetStyleProperty(lines, Group, "Sign", "a=b"));
+
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Sign", "Dialogue"));
+	EXPECT_EQ("Title: Test\nStyle Role: Typesetting=Top\nStyle Role: Dialogue=A=B,Sign\nStyle Group: Songs=Sign\n", to_string(lines));
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Top", ""));
+	EXPECT_TRUE(SetStyleProperty(lines, Group, "Sign", ""));
+	EXPECT_EQ("Title: Test\nStyle Role: Dialogue=A=B,Sign\n", to_string(lines));
+}
+
+TEST(lagi_style_header, set_colour) {
+	Lines lines{{"Style PrimaryColour16", "8012a034c056=Top"}};
+	EXPECT_TRUE(SetStyleProperty(lines, Colour, "Sign", "&H8012A034C056&"));
+	EXPECT_TRUE(SetStyleProperty(lines, StyleProperty::BackColour16, "Sign", "&H8012A034C056&"));
+	EXPECT_FALSE(SetStyleProperty(lines, Colour, "Top", "&H8012A034C056"));
+	EXPECT_EQ("Style PrimaryColour16: 8012a034c056=Top,Sign\nStyle BackColour16: &H8012A034C056&=Sign\n", to_string(lines));
+}
+
+TEST(lagi_style_header, formatting_is_kept) {
+	const std::string untouched =
+		"Style Role:  Dialogue  =  Other , ,*Default \n"
+		"Style Role: Typo=Sign\n"
+		"Style Role: Sign\n"
+		"Style Other: Typesetting=Sign\n"
+		"Style Group: Empty=\n";
+	Lines lines{
+		{"Style Role", " Dialogue  =  Other , ,*Default "},
+		{"Style Role", "Typo=Sign"},
+		{"Style Role", "Sign"},
+		{"Style Other", "Typesetting=Sign"},
+		{"Style Group", "Empty="},
+		{"Style Role", " typesetting = *Sign , Top ,, Sign Small,Sign"},
+	};
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Top", ""));
+	EXPECT_EQ(untouched + "Style Role:  typesetting = *Sign ,, Sign Small,Sign\n", to_string(lines));
+	EXPECT_TRUE(RenameStyleProperties(lines, "Sign Small", "Small"));
+	EXPECT_EQ(untouched + "Style Role:  typesetting = *Sign ,, Small,Sign\n", to_string(lines));
+	EXPECT_TRUE(RemoveStyleProperties(lines, "Sign"));
+	EXPECT_EQ(untouched + "Style Role:  typesetting =, Small\n", to_string(lines));
+	EXPECT_TRUE(RemoveStyleProperties(lines, "Small"));
+	EXPECT_EQ(untouched, to_string(lines));
+	EXPECT_FALSE(RemoveStyleProperties(lines, "Sign"));
+	EXPECT_EQ(untouched, to_string(lines));
+}
+
+TEST(lagi_style_header, remove_first) {
+	Lines lines{{"Style Role", "Typesetting=Sign, Top,\tOther"}};
+	EXPECT_TRUE(RemoveStyleProperties(lines, "Sign"));
+	EXPECT_EQ("Style Role: Typesetting=Top,\tOther\n", to_string(lines));
+	EXPECT_TRUE(RemoveStyleProperties(lines, "Top"));
+	EXPECT_EQ("Style Role: Typesetting=Other\n", to_string(lines));
+}
+
+TEST(lagi_style_header, duplicates) {
+	const Lines lines{
+		{"Style Role", "Typesetting=Sign,Top"},
+		{"Style Role", "Dialogue=Top,Sign"},
+		{"Style Role", "Typesetting=Sign,Sign"},
+	};
+	// Only those of the changed style are removed
+	Lines changed = lines;
+	EXPECT_TRUE(SetStyleProperty(changed, Role, "Sign", "Dialogue"));
+	EXPECT_EQ("Style Role: Typesetting=Top\nStyle Role: Dialogue=Top,Sign\n", to_string(changed));
+	changed = lines;
+	EXPECT_TRUE(RemoveStyleProperties(changed, "Sign"));
+	EXPECT_EQ("Style Role: Typesetting=Top\nStyle Role: Dialogue=Top\n", to_string(changed));
+	changed = lines;
+	EXPECT_FALSE(SetStyleProperty(changed, Role, "Sign", "Typesetting"));
+	EXPECT_EQ(to_string(lines), to_string(changed));
+}
+
+TEST(lagi_style_header, rename) {
+	Lines lines{
+		{"Style Role", "Typesetting=Sign,New"},
+		{"Style Group", "Logos=New"},
+		{"Style PrimaryColour16", "&H8012A034C056&=Sign"},
+	};
+	EXPECT_FALSE(RenameStyleProperties(lines, "Sign", "*Sign"));
+	EXPECT_FALSE(RenameStyleProperties(lines, "Missing", "Missing2"));
+	// Leftovers with the new name aren't used for the renamed style
+	EXPECT_TRUE(RenameStyleProperties(lines, "Sign", "New"));
+	EXPECT_EQ("Style Role: Typesetting=New\nStyle PrimaryColour16: &H8012A034C056&=New\n", to_string(lines));
+}
+
+TEST(lagi_style_header, copy) {
+	const Lines source{
+		{"Style Role", "Typesetting=Sign"},
+		{"Style OutlineColour16", "&H8012A034C056&=Sign"},
+	};
+	Lines target{
+		{"Style Role", "Dialogue=Copy,Other"},
+		{"Style Group", "Songs=Copy"},
+	};
+	EXPECT_TRUE(CopyStyleProperties(source, "Sign", target, "Copy"));
+	EXPECT_EQ("Style Role: Dialogue=Other\nStyle Role: Typesetting=Copy\nStyle OutlineColour16: &H8012A034C056&=Copy\n", to_string(target));
+	EXPECT_FALSE(CopyStyleProperties(source, "Sign", target, "Copy"));
+
+	// Within the same list
+	EXPECT_TRUE(CopyStyleProperties(target, "Copy", target, "Copy 2"));
+	EXPECT_EQ("Style Role: Dialogue=Other\nStyle Role: Typesetting=Copy,Copy 2\nStyle OutlineColour16: &H8012A034C056&=Copy,Copy 2\n", to_string(target));
+}
+
+/// Random headers have to mean the same for libass, also after changing them
+TEST(lagi_style_header, same_as_libass) {
+	const std::vector<std::string> styles{"Default", "Sign", "A=B", "sign", "Sign Small", "=", "Ünï"};
+	const std::vector<std::string> names{"Default", "*default", "DEFAULT", "Sign", "**Sign", "* Sign", "A=B", "sign", "Sign Small",
+		"=", "Ünï", "Missing", "", " "};
+	const std::vector<std::string> roles{"Dialogue", "Typesetting", "typesetting", "DIALOGUE", "Sign", ""};
+	const std::vector<std::string> groups{"Songs", "songs", "Logos", "My group", "a\\b", "a}", ""};
+	const std::vector<std::string> spaces{"", "", "", " ", "\t", " \t "};
+
+	std::mt19937 random(1);
+	auto pick = [&](std::vector<std::string> const& list) { return list[random() % list.size()]; };
+	LibassTrack libass;
+
+	for (int i = 0; i < 3000; ++i) {
+		Lines lines;
+		for (int j = random() % 6; j >= 0; --j) {
+			bool is_role = random() % 2;
+			std::string value = pick(spaces) + pick(is_role ? roles : groups) + pick(spaces) + (random() % 12 ? "=" : "");
+			for (int k = random() % 4; k >= 0; --k)
+				value += pick(spaces) + pick(names) + pick(spaces) + (k ? "," : "");
+			// Aegisub also removes spaces at the start when reading a file
+			value.erase(0, value.find_first_not_of(" \t"));
+			lines.emplace_back(is_role ? "Style Role" : "Style Group", value);
+		}
+
+		auto check = [&] {
+			libass.Read(lines, styles);
+			for (size_t style = 0; style < styles.size(); ++style) {
+				ASSERT_EQ(lower(libass.Role(style)), lower(GetStyleProperty(lines, Role, styles[style])))
+					<< styles[style] << "\n" << to_string(lines);
+				auto group = GetStyleProperty(lines, Group, styles[style]);
+				for (auto name : {"Songs", "Logos", "My group"})
+					ASSERT_EQ(lower(name) == lower(group), libass.IsInGroup(style, name)) << styles[style] << "\n" << to_string(lines);
+			}
+		};
+		ASSERT_NO_FATAL_FAILURE(check());
+
+		for (int j = 0; j < 4; ++j) {
+			std::map<std::string, std::string> expected;
+			for (auto const& style : styles)
+				for (auto property : {Role, Group})
+					expected[style + (property == Role ? "/r" : "/g")] = GetStyleProperty(lines, property, style);
+
+			auto const& style = styles[random() % styles.size()];
+			switch (random() % 3) {
+				case 0: {
+					auto role = roles[random() % 4];
+					SetStyleProperty(lines, Role, style, role);
+					if (lower(expected[style + "/r"]) != lower(role)) expected[style + "/r"] = role;
+					break;
+				}
+				case 1:
+					RemoveStyleProperties(lines, style);
+					expected[style + "/r"] = expected[style + "/g"] = "";
+					break;
+				default: {
+					auto const& to = styles[random() % styles.size()];
+					CopyStyleProperties(lines, style, lines, to);
+					if (lower(expected[to + "/r"]) != lower(expected[style + "/r"])) expected[to + "/r"] = expected[style + "/r"];
+					expected[to + "/g"] = expected[style + "/g"];
+				}
+			}
+			for (auto const& style : styles)
+				for (auto property : {Role, Group})
+					ASSERT_EQ(lower(expected[style + (property == Role ? "/r" : "/g")]), lower(GetStyleProperty(lines, property, style)))
+						<< style << "\n" << to_string(lines);
+			ASSERT_NO_FATAL_FAILURE(check());
+		}
+	}
+}

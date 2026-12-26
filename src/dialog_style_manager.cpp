@@ -29,6 +29,7 @@
 
 #include "ass_dialogue.h"
 #include "ass_file.h"
+#include "ass_info.h"
 #include "ass_style.h"
 #include "ass_style_storage.h"
 #include "charset_detect.h"
@@ -45,6 +46,7 @@
 #include "selection_controller.h"
 #include "subtitle_format.h"
 
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/fs.h>
 #include <libaegisub/path.h>
 #include <libaegisub/signal.h>
@@ -166,7 +168,7 @@ class DialogStyleManager final : public wxDialog {
 	void PasteToStorage();
 
 	template<class T>
-	void CopyToClipboard(wxListBox *list, T const& v);
+	void CopyToClipboard(wxListBox *list, T const& v, std::vector<AssInfo> const& info);
 
 	void OnActiveLineChanged(AssDialogue *new_line);
 
@@ -223,17 +225,36 @@ std::string unique_name(Func name_checker, std::string const& source_name) {
 	return source_name;
 }
 
+/// Replace a style by another one, including its properties in [Script Info]
+/// @return Did anything change in info?
+bool replace_style(std::vector<AssInfo> &info, AssStyle &style, std::vector<AssInfo> const& source_info, AssStyle const& source) {
+	// The names can differ in case
+	bool changed = !agi::ass::IsSameStyle(style.name, source.name) && agi::ass::RemoveStyleProperties(info, style.name);
+	style = source;
+	return agi::ass::CopyStyleProperties(source_info, source.name, info, source.name) || changed;
+}
+
+/// @return Did anything change in info?
 template<class Func1, class Func2>
-void add_styles(Func1 name_checker, Func2 style_adder) {
+bool add_styles(std::vector<AssInfo> &info, Func1 name_checker, Func2 style_adder) {
 	auto cb = GetClipboard();
 	int failed_to_parse = 0;
+	bool info_changed = false;
+
+	std::vector<AssInfo> pasted_info;
+	for (auto tok : agi::Split(cb, '\n'))
+		agi::ass::AddStyleHeader(pasted_info, agi::Trim(tok));
+
 	for (auto tok : agi::Split(cb, '\n')) {
 		tok = agi::Trim(tok);
-		if (tok.empty()) continue;
+		std::vector<AssInfo> ignored;
+		if (tok.empty() || agi::ass::AddStyleHeader(ignored, tok)) continue;
 		try {
 			AssStyle *s = new AssStyle(tok);
+			std::string const original_name = s->name;
 			s->name = unique_name(name_checker, s->name);
 			style_adder(s);
+			info_changed |= agi::ass::CopyStyleProperties(pasted_info, original_name, info, s->name);
 		}
 		catch (...) {
 			++failed_to_parse;
@@ -241,6 +262,7 @@ void add_styles(Func1 name_checker, Func2 style_adder) {
 	}
 	if (failed_to_parse)
 		wxMessageBox(_("Could not parse style"), _("Could not parse style"), wxOK | wxICON_EXCLAMATION);
+	return info_changed;
 }
 
 int confirm_delete(int n, wxWindow *parent, wxString const& title) {
@@ -513,12 +535,14 @@ void DialogStyleManager::OnCopyToStorage() {
 
 		if (AssStyle *style = Store.GetStyle(from_wx(styleName))) {
 			if (wxYES == wxMessageBox(fmt_tl("There is already a style with the name \"%s\" in the current storage. Overwrite?", styleName), _("Style name collision"), wxYES_NO)) {
-				*style = *styleMap.at(selections[i]);
+				replace_style(Store.Info, *style, c->ass->Info, *styleMap.at(selections[i]));
 				copied.push_back(styleName);
 			}
 		}
 		else {
-			Store.push_back(std::make_unique<AssStyle>(*styleMap.at(selections[i])));
+			auto const& source = *styleMap.at(selections[i]);
+			Store.push_back(std::make_unique<AssStyle>(source));
+			agi::ass::CopyStyleProperties(c->ass->Info, source.name, Store.Info, source.name);
 			copied.push_back(styleName);
 		}
 	}
@@ -533,6 +557,7 @@ void DialogStyleManager::OnCopyToStorage() {
 void DialogStyleManager::OnCopyToCurrent() {
 	wxArrayInt selections;
 	int n = StorageList->GetSelections(selections);
+	bool info_changed = false;
 	wxArrayString copied;
 	copied.reserve(n);
 	for (int i = 0; i < n; i++) {
@@ -540,17 +565,19 @@ void DialogStyleManager::OnCopyToCurrent() {
 
 		if (AssStyle *style = c->ass->GetStyle(from_wx(styleName))) {
 			if (wxYES == wxMessageBox(fmt_tl("There is already a style with the name \"%s\" in the current script. Overwrite?", styleName), _("Style name collision"), wxYES_NO)) {
-				*style = *Store[selections[i]];
+				info_changed |= replace_style(c->ass->Info, *style, Store.Info, *Store[selections[i]]);
 				copied.push_back(styleName);
 			}
 		}
 		else {
-			c->ass->Styles.push_back(*new AssStyle(*Store[selections[i]]));
+			auto const& source = *Store[selections[i]];
+			c->ass->Styles.push_back(*new AssStyle(source));
+			info_changed |= agi::ass::CopyStyleProperties(Store.Info, source.name, c->ass->Info, source.name);
 			copied.push_back(styleName);
 		}
 	}
 
-	c->ass->Commit(_("style copy"), AssFile::COMMIT_STYLES);
+	c->ass->Commit(_("style copy"), AssFile::COMMIT_STYLES | (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0));
 
 	CurrentList->DeselectAll();
 	for (auto const& style_name : copied)
@@ -559,31 +586,35 @@ void DialogStyleManager::OnCopyToCurrent() {
 }
 
 template<class T>
-void DialogStyleManager::CopyToClipboard(wxListBox *list, T const& v) {
+void DialogStyleManager::CopyToClipboard(wxListBox *list, T const& v, std::vector<AssInfo> const& info) {
 	wxArrayInt selections;
 	list->GetSelections(selections);
 
 	std::string data;
+	std::vector<AssInfo> copied_info;
 	for(size_t i = 0; i < selections.size(); ++i) {
 		if (i) data += "\n";
 		AssStyle *s = v[selections[i]];
 		s->UpdateData();
 		data += s->GetEntryData();
+		agi::ass::CopyStyleProperties(info, s->name, copied_info, s->name);
 	}
+	for (auto const& line : copied_info)
+		data += "\n" + line.GetEntryData();
 
 	SetClipboard(data);
 }
 
 void DialogStyleManager::PasteToCurrent() {
-	add_styles(
+	bool info_changed = add_styles(c->ass->Info,
 		[this](std::string const& str) { return c->ass->GetStyle(str); },
 		[this](AssStyle *s) { c->ass->Styles.push_back(*s); });
 
-	c->ass->Commit(_("style paste"), AssFile::COMMIT_STYLES);
+	c->ass->Commit(_("style paste"), AssFile::COMMIT_STYLES | (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0));
 }
 
 void DialogStyleManager::PasteToStorage() {
-	add_styles(
+	add_styles(Store.Info,
 		[this](std::string const& str) { return Store.GetStyle(str); },
 		[this](AssStyle *s) { Store.push_back(std::unique_ptr<AssStyle>(s)); });
 
@@ -663,10 +694,13 @@ void DialogStyleManager::OnCurrentDelete() {
 	int n = CurrentList->GetSelections(selections);
 
 	if (confirm_delete(n, this, _("Confirm delete from current")) == wxYES) {
+		bool info_changed = false;
 		for (int i = 0; i < n; i++) {
-			delete styleMap.at(selections[i]);
+			AssStyle *style = styleMap.at(selections[i]);
+			info_changed |= agi::ass::RemoveStyleProperties(c->ass->Info, style->name);
+			delete style;
 		}
-		c->ass->Commit(_("style delete"), AssFile::COMMIT_STYLES);
+		c->ass->Commit(_("style delete"), AssFile::COMMIT_STYLES | (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0));
 	}
 }
 
@@ -711,6 +745,7 @@ void DialogStyleManager::OnCurrentImport() {
 	int res = GetSelectedChoices(this, selections, _("Choose styles to import:"), _("Import Styles"), to_wx(styles));
 	if (res == -1 || selections.empty()) return;
 	bool modified = false;
+	bool info_changed = false;
 
 	// Loop through selection
 	for (auto const& sel : selections) {
@@ -722,19 +757,21 @@ void DialogStyleManager::OnCurrentImport() {
 				wxYES_NO);
 			if (answer == wxYES) {
 				modified = true;
-				*existing = *temp.GetStyle(styles[sel]);
+				info_changed |= replace_style(c->ass->Info, *existing, temp.Info, *temp.GetStyle(styles[sel]));
 			}
 			continue;
 		}
 
 		// Copy
 		modified = true;
-		c->ass->Styles.push_back(*new AssStyle(*temp.GetStyle(styles[sel])));
+		auto const& source = *temp.GetStyle(styles[sel]);
+		c->ass->Styles.push_back(*new AssStyle(source));
+		info_changed |= agi::ass::CopyStyleProperties(temp.Info, source.name, c->ass->Info, source.name);
 	}
 
 	// Update
 	if (modified)
-		c->ass->Commit(_("style import"), AssFile::COMMIT_STYLES);
+		c->ass->Commit(_("style import"), AssFile::COMMIT_STYLES | (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0));
 }
 
 void DialogStyleManager::UpdateButtons() {
@@ -912,9 +949,9 @@ void DialogStyleManager::OnKeyDown(wxKeyEvent &event) {
 		case 'c' :
 			if (event.CmdDown()) {
 				if (focus == StorageList)
-					CopyToClipboard(StorageList, Store);
+					CopyToClipboard(StorageList, Store, Store.Info);
 				else if (focus == CurrentList)
-					CopyToClipboard(CurrentList, styleMap);
+					CopyToClipboard(CurrentList, styleMap, c->ass->Info);
 			}
 			break;
 

@@ -29,6 +29,8 @@
 
 #pragma once
 
+#include "ass_info.h"
+
 #include <libaegisub/fs.h>
 #include <memory>
 #include <string>
@@ -42,6 +44,9 @@ class AssStyleStorage {
 	std::vector<std::unique_ptr<AssStyle>> style;
 
 public:
+	/// Properties of the styles which aren't part of AssStyle, see libaegisub/ass/style_header.h
+	std::vector<AssInfo> Info;
+
 	~AssStyleStorage();
 
 	typedef std::vector<std::unique_ptr<AssStyle>>::iterator iterator;
