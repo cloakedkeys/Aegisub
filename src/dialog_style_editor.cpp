@@ -497,11 +497,12 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 			wxMessageBox(message, _("Invalid value"), wxOK | wxICON_ERROR | wxCENTER, this);
 			control->SetFocus();
 		};
-		auto const group = agi::Trim(from_wx(Group->GetValue()));
+		std::string const group(agi::Trim(from_wx(Group->GetValue())));
 		if (!group.empty() && !agi::ass::IsValidStyleProperty(StyleProperty::Group, group))
 			return show_error(Group, _("Names of groups can't contain =, \\ or }."));
 		for (auto control : Colors16) {
-			if (control && !agi::Trim(from_wx(control->GetValue())).empty() && !agi::Color16::Parse(from_wx(control->GetValue())))
+			std::string const color(control ? agi::Trim(from_wx(control->GetValue())) : "");
+			if (!color.empty() && !agi::Color16::Parse(color))
 				return show_error(control, _("Colors with 16 bits need exactly 12 digits from 0 to F: &HBBBBGGGGRRRR&"));
 		}
 
@@ -583,10 +584,10 @@ void DialogStyleEditor::TransferColors() {
 }
 
 void DialogStyleEditor::OnColor16Change(size_t i) {
-	auto const value = from_wx(Colors16[i]->GetValue());
+	std::string const value(agi::Trim(from_wx(Colors16[i]->GetValue())));
 	auto const color16 = agi::Color16::Parse(value);
 	// It's invalid while it's being entered
-	if (!color16 && !agi::Trim(value).empty()) return;
+	if (!color16 && !value.empty()) return;
 
 	agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", value);
 	if (color16) {

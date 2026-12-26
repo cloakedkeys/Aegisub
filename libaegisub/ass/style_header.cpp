@@ -23,13 +23,6 @@
 #include <vector>
 
 namespace {
-// Only these are ignored around values and names. boost::trim() would remove more.
-std::string_view trim(std::string_view str) {
-	auto start = str.find_first_not_of(" \t");
-	if (start == str.npos) return {};
-	return str.substr(start, str.find_last_not_of(" \t") - start + 1);
-}
-
 std::string_view normalize_name(std::string_view name) {
 	name.remove_prefix(std::min(name.find_first_not_of('*'), name.size()));
 	return boost::iequals(name, "Default") ? "Default" : name;
@@ -49,10 +42,12 @@ Marker get_marker(std::string_view text) {
 		return {10, StyleProperty::Role, "Dialogue"};
 	if (text.starts_with("{ts}"))
 		return {4, StyleProperty::Role, "Typesetting"};
+	if (!text.starts_with("{group:")) return {};
 	auto const end = text.find('}');
-	if (text.starts_with("{group:") && end != text.npos && agi::ass::IsValidStyleProperty(StyleProperty::Group, text.substr(7, end - 7)))
-		return {end + 1, StyleProperty::Group, trim(text.substr(7, end - 7))};
-	return {};
+	if (end == text.npos) return {};
+	auto const group = text.substr(7, end - 7);
+	if (!agi::ass::IsValidStyleProperty(StyleProperty::Group, group)) return {};
+	return {end + 1, StyleProperty::Group, agi::ass::TrimHeader(group)};
 }
 }
 
@@ -75,7 +70,7 @@ bool IsStyleHeaderKey(std::string_view key) {
 }
 
 bool IsValidStyleProperty(StyleProperty property, std::string_view value) {
-	value = trim(value);
+	value = TrimHeader(value);
 	switch (property) {
 		case StyleProperty::Role:
 			return boost::iequals(value, "Dialogue") || boost::iequals(value, "Typesetting");
@@ -102,7 +97,7 @@ std::string_view GetMarker(std::string_view text, StyleProperty property) {
 }
 
 std::string SetMarker(std::string_view text, StyleProperty property, std::string_view value) {
-	value = trim(value);
+	value = TrimHeader(value);
 	auto const old_value = GetMarker(text, property);
 	// Names of groups are shown to viewers, so another spelling is a change
 	bool const is_same = property == StyleProperty::Group ? value == old_value : boost::iequals(value, old_value);
@@ -142,13 +137,13 @@ std::string_view StyleHeader::List() const {
 std::string_view StyleHeader::Value() const {
 	auto pos = text.find('=');
 	if (pos == text.npos) return {};
-	auto value = trim(std::string_view(text).substr(0, pos));
+	auto value = TrimHeader(std::string_view(text).substr(0, pos));
 	return IsValidStyleProperty(property, value) ? value : std::string_view();
 }
 
 bool StyleHeader::HasValue(std::string_view other) const {
 	auto value = Value();
-	other = trim(other);
+	other = TrimHeader(other);
 	if (value.empty()) return false;
 	switch (property) {
 		case StyleProperty::Role:  return boost::iequals(value, other);
@@ -166,7 +161,7 @@ bool StyleHeader::ChangeNames(Func&& func) {
 	for (size_t start = 0; start <= list.size(); ) {
 		auto end = std::min(list.find(',', start), list.size());
 		auto part = list.substr(start, end - start);
-		auto name = trim(part);
+		auto name = TrimHeader(part);
 		std::string new_name(name);
 		start = end + 1;
 

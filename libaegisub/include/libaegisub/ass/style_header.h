@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <libaegisub/ass/color_header.h>
+
 #include <algorithm>
 #include <array>
 #include <string>
@@ -126,6 +128,7 @@ namespace agi::ass {
 	/// happens if the value isn't valid.
 	template<typename List>
 	bool SetStyleProperty(List &info, StyleProperty property, std::string_view style, std::string_view value) {
+		value = TrimHeader(value);
 		if (!value.empty() && !IsValidStyleProperty(property, value)) return false;
 
 		auto const key = GetStyleHeaderKey(property);

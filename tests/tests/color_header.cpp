@@ -153,8 +153,9 @@ TEST(lagi_color_header, random_as_in_libass) {
 		std::string const old_value = GetColorHeader(lines, header), old_lines = to_string(lines);
 		EXPECT_EQ(old_value != TrimHeader(value), SetColorHeader(lines, header, value));
 		ASSERT_EQ(read(expected), read(lines)) << old_lines << GetColorHeaderKey(header) << " = " << value;
-		if (old_value == TrimHeader(value))
+		if (old_value == TrimHeader(value)) {
 			ASSERT_EQ(old_lines, to_string(lines));
+		}
 	}
 }
 

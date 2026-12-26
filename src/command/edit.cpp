@@ -1258,7 +1258,7 @@ struct edit_group_other final : public validate_sel_nonempty {
 		wxTextEntryDialog dialog(c->parent, _("Name of the group. Leave it empty to use the group of the style."), _("Group"), to_wx(group));
 		if (dialog.ShowModal() != wxID_OK) return;
 
-		auto const new_group = agi::Trim(from_wx(dialog.GetValue()));
+		std::string const new_group(agi::Trim(from_wx(dialog.GetValue())));
 		if (!new_group.empty() && !agi::ass::IsValidStyleProperty(StyleProperty::Group, new_group)) {
 			wxMessageBox(_("Names of groups can't contain =, \\ or }."), _("Invalid name"), wxOK | wxICON_ERROR | wxCENTER, c->parent);
 			return;

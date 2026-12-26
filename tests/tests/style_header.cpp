@@ -317,6 +317,23 @@ TEST(lagi_style_header, markers_same_as_libass) {
 	ass_library_done(library);
 }
 
+TEST(lagi_style_header, spaces_around_values) {
+	Lines lines;
+	EXPECT_TRUE(SetStyleProperty(lines, Colour, "Sign", " \t&H90008000A000& "));
+	EXPECT_EQ("Style PrimaryColour16: &H90008000A000&=Sign\n", to_string(lines));
+	EXPECT_FALSE(SetStyleProperty(lines, Colour, "Sign", "&H90008000A000& "));
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Sign", " Typesetting"));
+	EXPECT_TRUE(SetStyleProperty(lines, Group, "Sign", "My group "));
+	EXPECT_EQ("Style PrimaryColour16: &H90008000A000&=Sign\nStyle Role: Typesetting=Sign\nStyle Group: My group=Sign\n", to_string(lines));
+
+	// Only spaces are the same as nothing
+	for (auto property : {Colour, Role, Group}) {
+		EXPECT_TRUE(SetStyleProperty(lines, property, "Sign", " \t "));
+		EXPECT_FALSE(SetStyleProperty(lines, property, "Sign", " "));
+	}
+	EXPECT_EQ("", to_string(lines));
+}
+
 TEST(lagi_style_header, get_and_set_marker) {
 	struct Test { std::string text; StyleProperty property; std::string value, result; };
 	for (auto const& [text, property, value, result] : std::vector<Test>{
