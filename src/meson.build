@@ -110,6 +110,7 @@ aegisub_src = files(
     'resolution_resampler.cpp',
     'search_replace_engine.cpp',
     'selection_controller.cpp',
+    'signs.cpp',
     'spellchecker.cpp',
     'spline.cpp',
     'spline_curve.cpp',

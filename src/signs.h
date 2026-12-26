@@ -1,0 +1,35 @@
+// Copyright (c) 2026, cloakedkeys
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+//
+// Aegisub Project https://aegisub.org/
+
+#pragma once
+
+#include "ass_file.h"
+
+#include <optional>
+#include <vector>
+
+/// Signs are all lines libass doesn't treat as dialogue. In scripts for HDR, only
+/// their colors are HDR. These functions use the parts of an AssFile.
+
+/// Get all signs. Comments are never signs.
+std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events);
+
+/// Get the luminance of the brightest color in signs in cd/m^2, as needed for
+/// "Peak Luminance". Colors which aren't drawn don't count, like the one of
+/// borders without a width.
+/// @param primaries Numbers of ITU-T H.273, see agi::ass::GetPrimariesCode()
+/// @return Nothing if no sign draws anything
+std::optional<double> GetPeakLuminanceOfSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, int primaries, int transfer);

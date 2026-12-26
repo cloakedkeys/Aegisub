@@ -43,6 +43,7 @@ tests_src = [
     'tests/option.cpp',
     'tests/path.cpp',
     'tests/signals.cpp',
+    'tests/signs.cpp',
     'tests/split.cpp',
     'tests/style_header.cpp',
     'tests/syntax_highlight.cpp',
@@ -62,7 +63,9 @@ tests_src = [
     '../src/ass_entry.cpp',
     '../src/ass_karaoke.cpp',
     '../src/ass_override.cpp',
+    '../src/ass_style.cpp',
     '../src/float_to_string.cpp',
+    '../src/signs.cpp',
     '../src/tag_insertion.cpp',
 ]
 
