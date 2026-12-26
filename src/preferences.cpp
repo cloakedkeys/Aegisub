@@ -253,7 +253,7 @@ void Video(wxTreebook *book, Preferences *parent) {
 
 	auto ycbcr = p->PageSizer(_("YCbCr Matrix"));
 	p->OptionAdd(ycbcr, _("Warn on untagged video color matrix"), "Video/Untagged Matrix Warning");
-	p->OptionAdd(ycbcr, _("Warn on HDR/WCG video"), "Video/HDR Video Warning");
+	p->OptionAdd(ycbcr, _("Ask or warn on HDR/WCG video"), "Video/HDR Video Warning");
 
 	const wxString cnoycbcr_arr[] = {_("Never"), _("Ask"), _("Always set")};
 	wxArrayString choice_noycbcr(3, cnoycbcr_arr);

@@ -123,6 +123,7 @@ class FFmpegSourceVideoProvider final : public VideoProvider, FFmpegSourceProvid
 	ycbcr::header_colorspace ColorSpace;   ///< color space currently used to convert the video to RGB
 
 	bool HDR = false;
+	bool DolbyVisionOnly = false;
 	agi::hdr::ColorInfo Color;
 	/// Is the video converted to 16-bit RGB instead of 8 bits? This also means that
 	/// the matrix of the script isn't used for the video.
@@ -172,6 +173,8 @@ public:
 	ycbcr::header_colorspace GetColorSpace() const override     { return ColorSpace; }
 	ycbcr::header_colorspace GetRealColorSpace() const override { return VideoColorSpace; }
 	bool IsHDRorWCG() const override { return HDR; }
+	agi::hdr::ColorInfo GetColorInfo() const override { return Color; }
+	bool IsDolbyVisionOnly() const override { return DolbyVisionOnly; }
 	std::vector<int> GetKeyFrames() const override { return KeyFramesList; };
 	std::string GetDecoderName() const override    { return "FFmpegSource"; }
 	bool WantsCaching() const override             { return true; }
@@ -294,7 +297,9 @@ void FFmpegSourceVideoProvider::LoadVideo(agi::fs::path const& filename, ycbcr::
 
 	VideoColorSpace = {static_cast<ycbcr_matrix>(TempFrame->ColorSpace), static_cast<ycbcr_range>(TempFrame->ColorRange)};
 	HDR = IsHDRFrame(TempFrame);
-	Color = GetColorInfo(TempFrame);
+	Color = ::GetColorInfo(TempFrame);
+	// Everything else is at least declared as what other players show
+	DolbyVisionOnly = TempFrame->DolbyVisionRPUSize && Color.transfer == 2 && Color.matrix == 2;
 	Use16Bits = Color.IsSupported();
 
 	SetColorSpace(colormatrix);

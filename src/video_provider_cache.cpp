@@ -70,6 +70,8 @@ public:
 	agi::ycbcr::header_colorspace GetColorSpace() const override     { return master->GetColorSpace(); }
 	agi::ycbcr::header_colorspace GetRealColorSpace() const override { return master->GetRealColorSpace(); }
 	bool IsHDRorWCG() const override { return master->IsHDRorWCG(); }
+	agi::hdr::ColorInfo GetColorInfo() const override { return master->GetColorInfo(); }
+	bool IsDolbyVisionOnly() const override { return master->IsDolbyVisionOnly(); }
 	bool ShouldSetVideoProperties() const override { return master->ShouldSetVideoProperties(); }
 	bool HasAudio() const override                 { return master->HasAudio(); }
 };

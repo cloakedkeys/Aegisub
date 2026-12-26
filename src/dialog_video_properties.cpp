@@ -15,13 +15,19 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
+#include "ass_dialogue.h"
 #include "ass_file.h"
+#include "ass_info.h"
+#include "ass_style.h"
 #include "async_video_provider.h"
 #include "include/aegisub/context.h"
 #include "format.h"
 #include "help_button.h"
 #include "options.h"
 #include "resolution_resampler.h"
+#include "signs.h"
+
+#include <libaegisub/ass/color_header.h>
 
 #include <wx/choicdlg.h>
 #include <wx/dialog.h>
@@ -140,10 +146,53 @@ int prompt_choice_dialog(const wxString& message, const wxString& caption, const
 }
 
 
+/// Ask whether signs should match HDR video
+/// @return Did the user agree, and are all headers set?
+bool set_up_hdr(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
+	auto const headers = agi::ass::GetHeadersForVideo(new_provider->GetColorInfo());
+	int const signs = GetSigns(file->Info, file->Styles, file->Events).size();
+
+	wxString message = fmt_tl(
+		/* TRANSLATORS: Keep the space between the two line breaks; it's required for the message
+		                to display correctly on Windows. */
+		"This video is HDR (%s). Set up the script for it?"
+		"\n \n"
+		"Signs can then match the colors of the video exactly, in players which support this. "
+		"In all others, signs will have wrong colors. Dialogue always looks the same."
+		, std::string(headers.transfer));
+	if (signs)
+		message += "\n \n" + fmt_plural(signs,
+			"The script already has one sign. Its colors won't be converted, so it will look different, and usually much brighter.",
+			"The script already has %d signs. Their colors won't be converted, so they will look different, and usually much brighter.",
+			signs);
+
+	if (wxMessageBox(message, _("HDR video"), wxICON_QUESTION | wxYES_NO | wxCENTER | (signs ? wxNO_DEFAULT : 0), parent) != wxYES)
+		return false;
+
+	using agi::ass::ColorHeader;
+	agi::ass::SetColorHeader(file->Info, ColorHeader::Primaries, headers.primaries);
+	agi::ass::SetColorHeader(file->Info, ColorHeader::Transfer, headers.transfer);
+	agi::ass::SetColorHeader(file->Info, ColorHeader::Match, "Video");
+	file->SetScriptInfo("YCbCr Matrix", "None");
+	return true;
+}
+
 bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
 	// When opening dummy video only want to set the script properties if
 	// they were previously unset
 	if (!new_provider->ShouldSetVideoProperties()) {
+		return false;
+	}
+
+	if (new_provider->IsDolbyVisionOnly()) {
+		if (OPT_GET("Video/HDR Video Warning")->GetBool()) {
+			wxMessageBox(_(
+				"This video only contains a picture for Dolby Vision (profile 5). "
+				"Aegisub can't show its real colors, so signs can't match them. "
+				"Everything else works as usual."
+				), _("Dolby Vision video"), wxICON_WARNING | wxOK | wxCENTER, parent);
+		}
+		// There is no matrix which could be recommended
 		return false;
 	}
 
@@ -172,7 +221,12 @@ bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, 
 			HelpButton::OpenPage("Resolution and Matrix");
 	}
 
-	if (new_provider->IsHDRorWCG() && OPT_GET("Video/HDR Video Warning")->GetBool()) {
+	if (new_provider->GetColorInfo().IsSupported()) {
+		if (!agi::ass::HasColorHeaders(file->Info) && OPT_GET("Video/HDR Video Warning")->GetBool()
+			&& set_up_hdr(file, new_provider, parent))
+			return true;
+	}
+	else if (new_provider->IsHDRorWCG() && OPT_GET("Video/HDR Video Warning")->GetBool()) {
 		wxMessageBox(_(
 			"The video you have loaded has HDR and/or WCG colors. "
 			"While ordinary dialogue subtitles will work fine on such videos, "
