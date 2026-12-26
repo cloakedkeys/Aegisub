@@ -359,7 +359,12 @@ void DialogProperties::OnSetLayoutResFromVideo(wxCommandEvent &) {
 }
 
 void DialogProperties::OnSetYCbCrMatrixFromVideo(wxCommandEvent &) {
-	YCbCrMatrix->SetValue(to_wx(agi::ycbcr::Header(c->project->VideoProvider()->GetRealColorSpace()).to_best_practice_string()));
+	auto const provider = c->project->VideoProvider();
+	// The matrix of HDR video never matters for colors in scripts
+	if (agi::ass::GetHeadersForVideo(provider->GetColorInfo()).is_hdr)
+		YCbCrMatrix->SetValue("None");
+	else
+		YCbCrMatrix->SetValue(to_wx(agi::ycbcr::Header(provider->GetRealColorSpace()).to_best_practice_string()));
 }
 
 std::string DialogProperties::GetColorValue(ColorHeader header) const {
@@ -412,10 +417,7 @@ void DialogProperties::OnMatchVideo(wxCommandEvent &evt) {
 	Primaries->SetValue(to_wx(headers.primaries));
 	Transfer->SetValue(to_wx(headers.transfer));
 	ColorMatch->SetValue("Video");
-	if (headers.is_hdr)
-		YCbCrMatrix->SetValue("None");
-	else
-		OnSetYCbCrMatrixFromVideo(evt);
+	OnSetYCbCrMatrixFromVideo(evt);
 }
 
 void DialogProperties::OnSetPeakFromSigns(wxCommandEvent &) {

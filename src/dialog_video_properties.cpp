@@ -198,6 +198,10 @@ bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, 
 
 	auto VideoCS = new_provider->GetRealColorSpace();
 	auto [guessCM, guessCR] = VideoCS;
+	bool const is_hdr = new_provider->GetColorInfo().IsSupported();
+	// The size of the video doesn't matter for HDR
+	if (is_hdr && guessCM == agi::ycbcr_matrix::Unspecified)
+		guessCM = agi::ycbcr_matrix::BT2020_NCL;
 	ycbcr::guess_colorspace(guessCM, guessCR, new_provider->GetWidth(), new_provider->GetHeight());
 
 	if (VideoCS.matrix == agi::ycbcr_matrix::Unspecified && OPT_GET("Video/Untagged Matrix Warning")->GetBool()) {
@@ -221,10 +225,14 @@ bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, 
 			HelpButton::OpenPage("Resolution and Matrix");
 	}
 
-	if (new_provider->GetColorInfo().IsSupported()) {
-		if (!agi::ass::HasColorHeaders(file->Info) && OPT_GET("Video/HDR Video Warning")->GetBool()
-			&& set_up_hdr(file, new_provider, parent))
-			return true;
+	// One question is enough
+	bool declined = false;
+	if (is_hdr) {
+		if (!agi::ass::HasColorHeaders(file->Info) && OPT_GET("Video/HDR Video Warning")->GetBool()) {
+			if (set_up_hdr(file, new_provider, parent))
+				return true;
+			declined = true;
+		}
 	}
 	else if (new_provider->IsHDRorWCG() && OPT_GET("Video/HDR Video Warning")->GetBool()) {
 		wxMessageBox(_(
@@ -235,11 +243,14 @@ bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, 
 	}
 
 	auto script_matrix = file->GetYCbCrMatrix();
-	auto recommended_matrix = ycbcr::Header(guessCM, guessCR).to_best_practice();
+	// The matrix of HDR video never matters for colors in scripts
+	auto recommended_matrix = is_hdr ? ycbcr::Header("None") : ycbcr::Header(guessCM, guessCR).to_best_practice();
 
 	if (std::holds_alternative<ycbcr::header_missing>(script_matrix) || std::holds_alternative<ycbcr::header_invalid>(script_matrix)) {
 		// Script has no proper matrix set yet, so find out if the user wants to set one
 		auto action = static_cast<MissingYCbCrMatrixAction>(OPT_GET("Video/No YCbCr Matrix in Script")->GetInt());
+		if (declined && action == MissingYCbCrMatrixAction::Prompt)
+			return false;
 
 		if (action == MissingYCbCrMatrixAction::Prompt) {
 			int Choice = prompt_choice_dialog(
@@ -300,6 +311,9 @@ bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, 
 
 		// FIXME: Also offer a "resample" option here. The added difficulty here is that not all color spaces can be resampled to (see dialog_resample.cpp).
 		//		  As explained above, in the cases where this is necessary the YCbCr Matrix can also be left unchanged, so it's left as a lower priority for now.
+
+		if (declined && action == YCbCrMatrixMismatchAction::Prompt)
+			return false;
 
 		if (action == YCbCrMatrixMismatchAction::Prompt) {
 			int Choice = prompt_choice_dialog(
