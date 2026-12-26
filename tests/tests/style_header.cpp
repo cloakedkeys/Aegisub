@@ -317,6 +317,97 @@ TEST(lagi_style_header, markers_same_as_libass) {
 	ass_library_done(library);
 }
 
+TEST(lagi_style_header, get_and_set_marker) {
+	struct Test { std::string text; StyleProperty property; std::string value, result; };
+	for (auto const& [text, property, value, result] : std::vector<Test>{
+		{"Text", Role, "Typesetting", "{ts}Text"},
+		{"Text", Role, "dialogue", "{dialogue}Text"},
+		{"Text", Group, " Songs ", "{group:Songs}Text"},
+		{"", Role, "Typesetting", "{ts}"},
+		{"{\\pos(1,2)}Text", Role, "Dialogue", "{dialogue}{\\pos(1,2)}Text"},
+		{"{ts}Text", Role, "Dialogue", "{dialogue}Text"},
+		{"{ts}Text", Role, "", "Text"},
+		// The role comes first, but nothing is moved
+		{"{group:A}Text", Role, "Typesetting", "{ts}{group:A}Text"},
+		{"{group:A}{ts}Text", Role, "Dialogue", "{group:A}{dialogue}Text"},
+		{"{group:A}{ts}Text", Group, "B", "{group:B}{ts}Text"},
+		{"{ts}Text", Group, "B", "{ts}{group:B}Text"},
+		// Others would be used if only the first one was removed
+		{"{ts}{dialogue}{group:A}{ts}Text", Role, "", "{group:A}Text"},
+		{"{ts}{dialogue}{group:A}{ts}Text", Role, "Dialogue", "{dialogue}{group:A}Text"},
+		{"{group:A}{ts}{group:B}Text", Group, "", "{ts}Text"},
+		// The same value or an invalid one doesn't change anything
+		{"{ts}{dialogue}Text", Role, "typesetting", "{ts}{dialogue}Text"},
+		{"{group: songs }Text", Group, "songs", "{group: songs }Text"},
+		{"{group: songs }Text", Group, "Songs", "{group:Songs}Text"},
+		{"Text", Role, "Sign", "Text"},
+		{"Text", Group, "a}", "Text"},
+		{"Text", Group, "a=b", "Text"},
+		// Only markers at the start count
+		{"{\\b1}{ts}Text", Role, "", "{\\b1}{ts}Text"},
+		{"{TS}Text", Role, "Typesetting", "{ts}{TS}Text"},
+	}) {
+		auto const changed = SetMarker(text, property, value);
+		EXPECT_EQ(result, changed) << text;
+		EXPECT_EQ(changed, SetMarker(changed, property, value)) << text;
+	}
+
+	EXPECT_EQ("Typesetting", GetMarker("{group: A b }{ts}{dialogue}", Role));
+	EXPECT_EQ("Dialogue", GetMarker("{dialogue}", Role));
+	EXPECT_EQ("A b", GetMarker("{group: A b }{group:B}", Group));
+	EXPECT_EQ("", GetMarker("{group:A}", Role));
+	EXPECT_EQ("", GetMarker("{b}{group:A}", Group));
+	EXPECT_EQ("", GetMarker("", Group));
+}
+
+TEST(lagi_style_header, set_marker_same_as_libass) {
+	const std::vector<std::string> parts{"{ts}", "{dialogue}", "{group:Songs}", "{group: logos }", "{group:}", "{ts }", "{}", "{\\b1}", "Text", " "};
+	const std::vector<std::string> values{"Dialogue", "Typesetting", "", "Songs", "Logos", "Other"};
+	ASS_Library *library = ass_library_init();
+	ass_set_message_cb(library, [](int, const char *, va_list, void *) { }, nullptr);
+
+	/// Role and group, or empty strings if the automatic ones are used
+	auto read = [&](std::string const& text) {
+		std::pair<std::string, std::string> result;
+		for (auto role : {"Dialogue", "Typesetting"}) {
+			std::string script = "[Script Info]\nStyle Group: None=Default\nStyle Role: " + std::string(role) +
+				"=Default\n[V4+ Styles]\nFormat: Name\nStyle: Default\n[Events]\nFormat: Start, End, Style, Text\n"
+				"Dialogue: 0:00:00.00,0:00:01.00,Default," + text + "\n";
+			ASS_Track *track = ass_read_memory(library, script.data(), script.size(), nullptr);
+			std::string const found = ass_track_get_event_role(track, 0) == ASS_ROLE_TYPESETTING ? "Typesetting" : "Dialogue";
+			if (found != role) result.first = found;
+			for (auto group : {"Songs", "Logos", "Other", "Dialogue"}) {
+				ass_track_set_group_hidden(track, group, 1);
+				if (ass_track_is_event_hidden(track, 0)) result.second = group;
+				ass_track_set_group_hidden(track, group, 0);
+			}
+			ass_free_track(track);
+		}
+		return result;
+	};
+
+	std::mt19937 random(3);
+	for (int i = 0; i < 3000; ++i) {
+		std::string text;
+		for (int j = random() % 5; j > 0; --j)
+			text += parts[random() % parts.size()];
+		text += "x";
+		bool const is_role = random() % 2;
+		std::string const value = values[is_role ? random() % 3 : 2 + random() % 4];
+
+		auto const old = read(text);
+		ASSERT_EQ(lower(old.first), lower(std::string(GetMarker(text, Role)))) << text;
+		ASSERT_EQ(lower(old.second), lower(std::string(GetMarker(text, Group)))) << text;
+
+		auto const changed = SetMarker(text, is_role ? Role : Group, value);
+		auto const now = read(changed);
+		ASSERT_EQ(is_role ? value : old.first, now.first) << text << " -> " << changed;
+		ASSERT_EQ(is_role ? old.second : value, now.second) << text << " -> " << changed;
+		ASSERT_EQ(text.substr(GetMarkersLength(text)), changed.substr(GetMarkersLength(changed))) << text;
+	}
+	ass_library_done(library);
+}
+
 /// Random headers have to mean the same for libass, also after changing them
 TEST(lagi_style_header, same_as_libass) {
 	const std::vector<std::string> styles{"Default", "Sign", "A=B", "sign", "Sign Small", "=", "Ünï"};
