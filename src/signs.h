@@ -29,8 +29,9 @@
 std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events);
 
 /// Get the names of all groups in a script which can be hidden. The first ones are
-/// always "Dialogue" and "Signs", for everything without another group.
-std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events);
+/// always "Dialogue" and "Signs", for everything without another group. This is
+/// fast enough for each time a menu is opened, as it doesn't need libass.
+std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssDialogue> const& events);
 
 /// Get the luminance of the brightest color in signs in cd/m^2, as needed for
 /// "Peak Luminance". Colors which aren't drawn don't count, like the one of

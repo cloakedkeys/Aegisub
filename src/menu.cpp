@@ -24,7 +24,6 @@
 #include "ass_dialogue.h"
 #include "ass_file.h"
 #include "ass_info.h"
-#include "ass_style.h"
 #include "async_video_provider.h"
 #include "auto4_base.h"
 #include "command/command.h"
@@ -133,7 +132,7 @@ public:
 	GroupMenu(int id_base, std::vector<std::string> *cmds) : id_base(id_base), cmds(cmds) { }
 
 	void Update(agi::Context *c) {
-		groups = GetGroups(c->ass->Info, c->ass->Styles, c->ass->Events);
+		groups = GetGroups(c->ass->Info, c->ass->Events);
 
 		while (GetMenuItemCount() > groups.size())
 			Delete(FindItemByPosition(GetMenuItemCount() - 1));

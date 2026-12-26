@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/algorithm/string/predicate.hpp>
 #include <cmath>
 #include <cstdarg>
 #include <memory>
@@ -234,53 +235,54 @@ public:
 
 	std::optional<double> Get() const { return peak; }
 };
+}
 
-/// A script as libass sees it
-struct Track {
-	std::unique_ptr<ASS_Library, decltype(&ass_library_done)> library{ass_library_init(), ass_library_done};
-	std::unique_ptr<ASS_Track, decltype(&ass_free_track)> track{nullptr, ass_free_track};
-	/// Lines for each event
-	std::vector<const AssDialogue *> lines;
-
-	Track(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events);
-};
-
-Track::Track(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events) {
+std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events) {
 	std::string script = "[Script Info]\n";
 	for (auto const& line : info) script += line.GetEntryData() + '\n';
 	script += "[V4+ Styles]\n";
 	for (auto const& line : styles) script += line.GetEntryData() + '\n';
 	script += "[Events]\n";
+	std::vector<const AssDialogue *> lines;
 	for (auto const& line : events) {
 		if (line.Comment) continue;
 		script += line.GetEntryData() + '\n';
 		lines.push_back(&line);
 	}
 
+	std::unique_ptr<ASS_Library, decltype(&ass_library_done)> library(ass_library_init(), ass_library_done);
 	if (!library) throw agi::InternalError("Failed to initialize libass");
 	// The preview already logs everything that is wrong
 	ass_set_message_cb(library.get(), [](int, const char *, va_list, void *) { }, nullptr);
-	track.reset(ass_read_memory(library.get(), script.data(), script.size(), nullptr));
+	std::unique_ptr<ASS_Track, decltype(&ass_free_track)> track(ass_read_memory(library.get(), script.data(), script.size(), nullptr), ass_free_track);
 	if (!track || static_cast<size_t>(track->n_events) != lines.size())
 		throw agi::InternalError("libass failed to load the script");
-}
-}
 
-std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events) {
-	Track const script(info, styles, events);
 	std::vector<const AssDialogue *> signs;
-	for (size_t i = 0; i < script.lines.size(); ++i) {
-		if (ass_track_get_event_role(script.track.get(), static_cast<int>(i)) == ASS_ROLE_TYPESETTING)
-			signs.push_back(script.lines[i]);
+	for (size_t i = 0; i < lines.size(); ++i) {
+		if (ass_track_get_event_role(track.get(), static_cast<int>(i)) == ASS_ROLE_TYPESETTING)
+			signs.push_back(lines[i]);
 	}
 	return signs;
 }
 
-std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events) {
-	Track const script(info, styles, events);
-	std::vector<std::string> groups;
-	while (auto group = ass_track_get_group(script.track.get(), static_cast<int>(groups.size())))
-		groups.emplace_back(group);
+std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssDialogue> const& events) {
+	std::vector<std::string> groups{"Dialogue", "Signs"};
+	auto add = [&](std::string_view group) {
+		// Comparing without case is slow, and mostly not needed
+		if (group.empty() || std::find(groups.begin(), groups.end(), group) != groups.end()) return;
+		if (std::none_of(groups.begin(), groups.end(), [&](std::string const& other) { return boost::iequals(other, group); }))
+			groups.emplace_back(group);
+	};
+
+	for (auto const& line : info) {
+		if (line.Key() == agi::ass::GetStyleHeaderKey(StyleProperty::Group))
+			add(agi::ass::StyleHeader(StyleProperty::Group, line.Value()).Value());
+	}
+	for (auto const& line : events) {
+		if (!line.Comment)
+			add(agi::ass::GetMarker(line.Text.get(), StyleProperty::Group));
+	}
 	return groups;
 }
 
