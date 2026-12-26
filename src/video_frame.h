@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <libaegisub/hdr.h>
+
 #include <stddef.h>
 #include <vector>
 
@@ -27,7 +29,16 @@ struct VideoFrame {
 	int height;
 	int pitch;
 	bool flipped;
+
+	/// HDR video before tone mapping: R, G and B with 16 bits for each pixel,
+	/// without padding and never flipped. Empty for everything else. As long as
+	/// it's used, data isn't valid.
+	std::vector<uint16_t> hdr;
+	agi::hdr::ColorInfo hdr_color;
 };
+
+/// Convert HDR to SDR, so that data is valid. Does nothing for SDR.
+void ToneMap(VideoFrame &frame);
 
 wxImage GetImage(VideoFrame const& frame);
 wxImage GetImageWithAlpha(VideoFrame const& frame);

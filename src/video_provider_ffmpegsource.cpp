@@ -41,7 +41,10 @@
 #include "video_frame.h"
 
 #include <libaegisub/fs.h>
+#include <libaegisub/hdr.h>
 
+#include <algorithm>
+#include <optional>
 #include <string_view>
 
 using agi::ycbcr_matrix;
@@ -74,6 +77,37 @@ bool IsHDRFrame(const FFMS_Frame *frame) {
 	return false;
 }
 
+/// Formats for HDR. FFMS2 uses the one of the video if it's in the list, and
+/// then doesn't convert anything.
+struct HDRFormat {
+	const char *name;
+	int depth;
+	bool half_width, half_height, is_rgb;
+};
+const HDRFormat hdr_formats[] = {
+	{"yuv420p10le", 10, true, true, false},
+	{"yuv422p10le", 10, true, false, false},
+	{"yuv444p10le", 10, false, false, false},
+	{"yuv420p12le", 12, true, true, false},
+	{"yuv422p12le", 12, true, false, false},
+	{"yuv444p12le", 12, false, false, false},
+	{"gbrp10le", 10, false, false, true},
+	{"gbrp12le", 12, false, false, true},
+};
+
+/// Get the color space of HDR video, or nothing if it isn't HDR or can't be converted
+std::optional<agi::hdr::ColorInfo> GetHDRColor(const FFMS_Frame *frame) {
+	agi::hdr::ColorInfo color;
+	color.primaries = frame->ColorPrimaries;
+	color.transfer = frame->TransferCharateristics;
+	color.matrix = frame->ColorSpace;
+	color.full_range = frame->ColorRange == FFMS_CR_JPEG;
+	if (frame->HasMasteringDisplayLuminance)
+		color.peak = frame->MasteringDisplayMaxLuminance;
+	if (!color.IsSupported()) return std::nullopt;
+	return color;
+}
+
 /// @class FFmpegSourceVideoProvider
 /// @brief Implements video loading through the FFMS library.
 class FFmpegSourceVideoProvider final : public VideoProvider, FFmpegSourceProvider {
@@ -90,6 +124,16 @@ class FFmpegSourceVideoProvider final : public VideoProvider, FFmpegSourceProvid
 	ycbcr::header_colorspace ColorSpace;   ///< color space currently used to convert the video to RGB
 
 	bool HDR = false;
+	/// Set if the video is converted to 16-bit RGB instead of 8 bits. This also
+	/// means that the color space of the script isn't used for the video.
+	std::optional<agi::hdr::ColorInfo> HDRColor;
+
+	/// Flip and rotate the pixels as requested by the file. This can also change
+	/// the size of the frame.
+	/// @tparam Channels Number of values for each pixel
+	/// @param[in,out] pitch Number of values from one line to the next
+	template<int Channels, typename T>
+	void apply_orientation(std::vector<T> &pixels, int &pitch, VideoFrame &out) const;
 
 	char FFMSErrMsg[1024];          ///< FFMS error message
 	FFMS_ErrorInfo ErrInfo;         ///< FFMS error codes/messages
@@ -103,6 +147,12 @@ public:
 	void GetFrame(int n, VideoFrame &out) override;
 
 	void SetColorSpace(ycbcr::Header matrix) override {
+		// HDR always needs the matrix of the video. The one of the script is only for SDR.
+		if (HDRColor) {
+			ColorSpace = VideoColorSpace;
+			return;
+		}
+
 		auto [CM, CR] = VideoColorSpace;
 		matrix.override_colorspace(CM, CR, Width, Height);
 
@@ -244,11 +294,17 @@ void FFmpegSourceVideoProvider::LoadVideo(agi::fs::path const& filename, ycbcr::
 
 	VideoColorSpace = {static_cast<ycbcr_matrix>(TempFrame->ColorSpace), static_cast<ycbcr_range>(TempFrame->ColorRange)};
 	HDR = IsHDRFrame(TempFrame);
+	HDRColor = GetHDRColor(TempFrame);
 
 	SetColorSpace(colormatrix);
 
-	const int TargetFormat[] = { FFMS_GetPixFmt("bgra"), -1 };
-	if (FFMS_SetOutputFormatV2(VideoSource, TargetFormat, Width, Height, FFMS_RESIZER_BICUBIC, &ErrInfo))
+	std::vector<int> TargetFormats;
+	if (HDRColor)
+		for (auto const& format : hdr_formats) TargetFormats.push_back(FFMS_GetPixFmt(format.name));
+	else
+		TargetFormats.push_back(FFMS_GetPixFmt("bgra"));
+	TargetFormats.push_back(-1);
+	if (FFMS_SetOutputFormatV2(VideoSource, TargetFormats.data(), Width, Height, FFMS_RESIZER_BICUBIC, &ErrInfo))
 		throw VideoOpenError(std::string("Failed to set output format: ") + ErrInfo.Buffer);
 
 	// get frame info data
@@ -280,6 +336,55 @@ void FFmpegSourceVideoProvider::LoadVideo(agi::fs::path const& filename, ycbcr::
 		Timecodes = agi::vfr::Framerate(TimecodesVector);
 }
 
+template<int Channels, typename T>
+void FFmpegSourceVideoProvider::apply_orientation(std::vector<T> &pixels, int &pitch, VideoFrame &out) const {
+	// Handle flip
+	if (VideoInfo->Flip > 0)
+		for (int x = 0; x < Height; ++x)
+			for (int y = 0; y < Width / 2; ++y)
+				for (int ch = 0; ch < Channels; ++ch)
+					std::swap(pixels[pitch * x + Channels * y + ch], pixels[pitch * x + Channels * (Width - 1 - y) + ch]);
+
+	else if (VideoInfo->Flip < 0)
+		for (int x = 0; x < Height / 2; ++x)
+			for (int y = 0; y < Width; ++y)
+				for (int ch = 0; ch < Channels; ++ch)
+					std::swap(pixels[pitch * x + Channels * y + ch], pixels[pitch * (Height - 1 - x) + Channels * y + ch]);
+
+	// Handle rotation
+	if (VideoInfo->Rotation % 360 == 180 || VideoInfo->Rotation % 360 == -180) {
+		std::vector<T> data(std::move(pixels));
+		pixels.resize(Width * Height * Channels);
+		for (int x = 0; x < Height; ++x)
+			for (int y = 0; y < Width; ++y)
+				for (int ch = 0; ch < Channels; ++ch)
+					pixels[Channels * (Width * x + y) + ch] = data[pitch * (Height - 1 - x) + Channels * (Width - 1 - y) + ch];
+		pitch = Channels * Width;
+	}
+	else if (VideoInfo->Rotation % 180 == 90 || VideoInfo->Rotation % 360 == -270) {
+		std::vector<T> data(std::move(pixels));
+		pixels.resize(Width * Height * Channels);
+		for (int x = 0; x < Width; ++x)
+			for (int y = 0; y < Height; ++y)
+				for (int ch = 0; ch < Channels; ++ch)
+					pixels[Channels * (Height * x + y) + ch] = data[pitch * y + Channels * (Width - 1 - x) + ch];
+		out.width = Height;
+		out.height = Width;
+		pitch = Channels * Height;
+	}
+	else if (VideoInfo->Rotation % 180 == 270 || VideoInfo->Rotation % 360 == -90) {
+		std::vector<T> data(std::move(pixels));
+		pixels.resize(Width * Height * Channels);
+		for (int x = 0; x < Width; ++x)
+			for (int y = 0; y < Height; ++y)
+				for (int ch = 0; ch < Channels; ++ch)
+					pixels[Channels * (Height * x + y) + ch] = data[pitch * (Height - 1 - y) + Channels * x + ch];
+		out.width = Height;
+		out.height = Width;
+		pitch = Channels * Height;
+	}
+}
+
 void FFmpegSourceVideoProvider::GetFrame(int n, VideoFrame &out) {
 	n = mid(0, n, GetFrameCount() - 1);
 
@@ -287,56 +392,36 @@ void FFmpegSourceVideoProvider::GetFrame(int n, VideoFrame &out) {
 	if (!frame)
 		throw VideoDecodeError(std::string("Failed to retrieve frame: ") +  ErrInfo.Buffer);
 
-	out.data.assign(frame->Data[0], frame->Data[0] + frame->Linesize[0] * Height);
 	out.flipped = false;
 	out.width = Width;
 	out.height = Height;
-	out.pitch = frame->Linesize[0];
+	out.hdr.clear();
 
-	// Handle flip
-	if (VideoInfo->Flip > 0)
-		for (int x = 0; x < Height; ++x)
-			for (int y = 0; y < Width / 2; ++y)
-				for (int ch = 0; ch < 4; ++ch)
-					std::swap(out.data[frame->Linesize[0] * x + 4 * y + ch], out.data[frame->Linesize[0] * x + 4 * (Width - 1 - y) + ch]);
+	if (HDRColor) {
+		auto format = std::find_if(std::begin(hdr_formats), std::end(hdr_formats),
+			[&](HDRFormat const& f) { return FFMS_GetPixFmt(f.name) == frame->ConvertedPixelFormat; });
+		if (format == std::end(hdr_formats))
+			throw VideoDecodeError("Unexpected pixel format of HDR video");
 
-	else if (VideoInfo->Flip < 0)
-		for (int x = 0; x < Height / 2; ++x)
-			for (int y = 0; y < Width; ++y)
-				for (int ch = 0; ch < 4; ++ch)
-					std::swap(out.data[frame->Linesize[0] * x + 4 * y + ch], out.data[frame->Linesize[0] * (Height - 1 - x) + 4 * y + ch]);
-
-	// Handle rotation
-	if (VideoInfo->Rotation % 360 == 180 || VideoInfo->Rotation % 360 == -180) {
-		std::vector<unsigned char> data(std::move(out.data));
-		out.data.resize(Width * Height * 4);
-		for (int x = 0; x < Height; ++x)
-			for (int y = 0; y < Width; ++y)
-				for (int ch = 0; ch < 4; ++ch)
-					out.data[4 * (Width * x + y) + ch] = data[frame->Linesize[0] * (Height - 1 - x) + 4 * (Width - 1 - y) + ch];
-		out.pitch = 4 * Width;
+		agi::hdr::Planes planes{{}, {}, Width, Height, format->depth, format->half_width, format->half_height, frame->ChromaLocation};
+		for (int i = 0; i < 3; ++i) {
+			planes.data[i] = frame->Data[i];
+			planes.stride[i] = frame->Linesize[i];
+		}
+		out.hdr_color = *HDRColor;
+		if (format->is_rgb) out.hdr_color.matrix = 0;
+		agi::hdr::ToRGB(planes, out.hdr_color, out.hdr);
 	}
-	else if (VideoInfo->Rotation % 180 == 90 || VideoInfo->Rotation % 360 == -270) {
-		std::vector<unsigned char> data(std::move(out.data));
-		out.data.resize(Width * Height * 4);
-		for (int x = 0; x < Width; ++x)
-			for (int y = 0; y < Height; ++y)
-				for (int ch = 0; ch < 4; ++ch)
-					out.data[4 * (Height * x + y) + ch] = data[frame->Linesize[0] * y + 4 * (Width - 1 - x) + ch];
-		out.width = Height;
-		out.height = Width;
-		out.pitch = 4 * Height;
+	else {
+		out.data.assign(frame->Data[0], frame->Data[0] + frame->Linesize[0] * Height);
+		out.pitch = frame->Linesize[0];
 	}
-	else if (VideoInfo->Rotation % 180 == 270 || VideoInfo->Rotation % 360 == -90) {
-		std::vector<unsigned char> data(std::move(out.data));
-		out.data.resize(Width * Height * 4);
-		for (int x = 0; x < Width; ++x)
-			for (int y = 0; y < Height; ++y)
-				for (int ch = 0; ch < 4; ++ch)
-					out.data[4 * (Height * x + y) + ch] = data[frame->Linesize[0] * (Height - 1 - y) + 4 * x + ch];
-		out.width = Height;
-		out.height = Width;
-		out.pitch = 4 * Height;
+
+	if (out.hdr.empty())
+		apply_orientation<4>(out.data, out.pitch, out);
+	else {
+		int pitch = Width * 3;
+		apply_orientation<3>(out.hdr, pitch, out);
 	}
 }
 }

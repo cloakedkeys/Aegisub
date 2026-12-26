@@ -84,7 +84,7 @@ void VideoProviderCache::GetFrame(int n, VideoFrame &out) {
 			return;
 		}
 
-		total_size += cur->frame.data.size();
+		total_size += cur->frame.data.size() + cur->frame.hdr.size() * sizeof(uint16_t);
 	}
 
 	master->GetFrame(n, out);

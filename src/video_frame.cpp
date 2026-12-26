@@ -17,6 +17,8 @@
 #include "video_frame.h"
 
 #include <boost/gil.hpp>
+#include <memory>
+#include <mutex>
 #include <wx/image.h>
 
 namespace {
@@ -31,6 +33,29 @@ namespace {
 				get_color(src, blue_t()));
 		}
 	};
+}
+
+void ToneMap(VideoFrame &frame) {
+	if (frame.hdr.empty()) return;
+
+	// The tables only change with the video
+	static std::mutex mutex;
+	static std::shared_ptr<const agi::hdr::ToneMapper> cached;
+	std::shared_ptr<const agi::hdr::ToneMapper> mapper;
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		if (!cached || cached->GetColorInfo() != frame.hdr_color)
+			cached = std::make_shared<agi::hdr::ToneMapper>(frame.hdr_color);
+		mapper = cached;
+	}
+
+	frame.pitch = frame.width * 4;
+	frame.flipped = false;
+	frame.data.resize(size_t(frame.pitch) * frame.height);
+	agi::hdr::ParallelFor(frame.height, [&](int start, int end) {
+		mapper->Convert(&frame.hdr[size_t(start) * frame.width * 3], &frame.data[size_t(start) * frame.pitch], size_t(end - start) * frame.width);
+	});
+	frame.hdr.clear();
 }
 
 wxImage GetImage(VideoFrame const& frame) {
