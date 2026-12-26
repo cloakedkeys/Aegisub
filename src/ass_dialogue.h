@@ -108,6 +108,8 @@ public:
 	AssBlockType GetType() const override { return AssBlockType::OVERRIDE; }
 	std::string GetText() override;
 	void ParseTags();
+	/// First tag after the last \r, which makes all colors, fonts etc. before it pointless
+	std::vector<AssOverrideTag>::iterator AfterReset();
 	/// Add a tag at the end, or before the first \t() animating the same thing
 	void AddTag(std::string const& tag);
 

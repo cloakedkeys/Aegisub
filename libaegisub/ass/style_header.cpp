@@ -66,6 +66,22 @@ bool IsValidStyleProperty(StyleProperty property, std::string_view value) {
 	}
 }
 
+size_t GetMarkersLength(std::string_view text) {
+	size_t length = 0;
+	while (true) {
+		auto rest = text.substr(length);
+		if (rest.starts_with("{dialogue}"))
+			length += 10;
+		else if (rest.starts_with("{ts}"))
+			length += 4;
+		else if (auto end = rest.find('}'); rest.starts_with("{group:") && end != rest.npos
+			&& IsValidStyleProperty(StyleProperty::Group, rest.substr(7, end - 7)))
+			length += end + 1;
+		else
+			return length;
+	}
+}
+
 bool IsSameStyle(std::string_view a, std::string_view b) {
 	return normalize_name(a) == normalize_name(b);
 }

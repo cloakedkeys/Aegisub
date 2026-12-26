@@ -30,6 +30,9 @@ struct KaraokeSyllable {
 	int duration;   ///< Duration in milliseconds
 	std::string text; ///< Stripped syllable text
 	std::string tag_type; ///< \k, \kf or \ko
+	/// Markers like {ts} at the start of the line, which have to stay in front of
+	/// all tags. Only used for the first syllable.
+	std::string markers = {};
 	/// Non-karaoke override tags in this syllable. Key is an index in text
 	/// before which the value should be inserted
 	std::map<size_t, std::string> ovr_tags;

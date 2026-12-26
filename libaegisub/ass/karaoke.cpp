@@ -23,10 +23,10 @@
 
 namespace agi::ass {
 std::string KaraokeSyllable::GetText(bool k_tag) const {
-	std::string ret;
+	std::string ret = markers;
 
 	if (k_tag)
-		ret = agi::format("{%s%d}", tag_type, ((duration + 5) / 10));
+		ret += agi::format("{%s%d}", tag_type, ((duration + 5) / 10));
 
 	std::string_view sv = text;
 	size_t idx = 0;

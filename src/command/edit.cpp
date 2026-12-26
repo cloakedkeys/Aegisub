@@ -33,6 +33,7 @@
 
 #include "../ass_dialogue.h"
 #include "../ass_file.h"
+#include "../ass_info.h"
 #include "../ass_karaoke.h"
 #include "../ass_style.h"
 #include "../compat.h"
@@ -46,12 +47,14 @@
 #include "../project.h"
 #include "../selection_controller.h"
 #include "../subs_controller.h"
+#include "../tag_insertion.h"
 #include "../text_selection_controller.h"
 #include "../utils.h"
 #include "../video_controller.h"
 
 #include <libaegisub/address_of_adaptor.h>
 #include <libaegisub/ass/karaoke.h>
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/string.h>
 
@@ -160,163 +163,6 @@ bool paste_over(wxWindow *parent, std::vector<bool>& pasteOverOptions, AssDialog
 	return true;
 }
 
-struct parsed_line {
-	AssDialogue *line;
-	std::vector<std::unique_ptr<AssDialogueBlock>> blocks;
-
-	parsed_line(AssDialogue *line) : line(line), blocks(line->ParseTags()) { }
-	parsed_line(parsed_line&& r) = default;
-
-	const AssOverrideTag *find_tag(int blockn, std::string const& tag_name, std::string const& alt) const {
-		for (auto ovr : blocks | sliced(0, blockn + 1) | reversed | agi::of_type<AssDialogueBlockOverride>()) {
-			for (auto const& tag : ovr->Tags | reversed) {
-				if (tag.Name == tag_name || tag.Name == alt)
-					return &tag;
-			}
-		}
-		return nullptr;
-	}
-
-	template<typename T>
-	T get_value(int blockn, T initial, std::string const& tag_name, std::string const& alt = "") const {
-		auto tag = find_tag(blockn, tag_name, alt);
-		if (tag)
-			return tag->Params[0].template Get<T>(initial);
-		return initial;
-	}
-
-	int block_at_pos(int pos) const {
-		auto const& text = line->Text.get();
-		int n = 0;
-		int max = text.size() - 1;
-		bool in_block = false;
-
-		for (int i = 0; i <= max; ++i) {
-			if (text[i] == '{') {
-				if (!in_block && i > 0 && pos >= 0)
-					++n;
-				in_block = true;
-			}
-			else if (text[i] == '}' && in_block) {
-				in_block = false;
-				if (pos > 0 && (i + 1 == max || text[i + 1] != '{'))
-					n++;
-			}
-			else if (!in_block) {
-				if (--pos == 0)
-					return n + (i < max && text[i + 1] == '{');
-			}
-		}
-
-		return n - in_block;
-	}
-
-	int set_tag(std::string const& tag, std::string const& value, int norm_pos, int orig_pos) {
-		int blockn = block_at_pos(norm_pos);
-
-		AssDialogueBlockPlain *plain = nullptr;
-		AssDialogueBlockOverride *ovr = nullptr;
-		while (blockn >= 0 && !plain && !ovr) {
-			AssDialogueBlock *block = blocks[blockn].get();
-			switch (block->GetType()) {
-			case AssBlockType::PLAIN:
-				plain = static_cast<AssDialogueBlockPlain *>(block);
-				break;
-			case AssBlockType::DRAWING:
-				--blockn;
-				break;
-			case AssBlockType::COMMENT:
-				--blockn;
-				orig_pos = line->Text.get().rfind('{', orig_pos);
-				break;
-			case AssBlockType::OVERRIDE:
-				ovr = static_cast<AssDialogueBlockOverride*>(block);
-				break;
-			}
-		}
-
-		// If we didn't hit a suitable block for inserting the override just put
-		// it at the beginning of the line
-		if (blockn < 0)
-			orig_pos = 0;
-
-		std::string insert(tag + value);
-		int shift = insert.size();
-		if (plain || blockn < 0) {
-			std::string_view text = line->Text.get();
-			line->Text = agi::Str(text.substr(0, orig_pos), "{", insert, "}", text.substr(orig_pos));
-			shift += 2;
-			blocks = line->ParseTags();
-		}
-		else if (ovr) {
-			std::string alt;
-			if (tag == "\\c") alt = "\\1c";
-			// Remove old of same
-			bool found = false;
-			for (size_t i = 0; i < ovr->Tags.size(); i++) {
-				std::string const& name = ovr->Tags[i].Name;
-				if (tag == name || alt == name) {
-					shift -= ((std::string)ovr->Tags[i]).size();
-					if (found) {
-						ovr->Tags.erase(ovr->Tags.begin() + i);
-						i--;
-					}
-					else {
-						ovr->Tags[i].Params[0].Set(value);
-						found = true;
-					}
-				}
-			}
-			if (!found)
-				ovr->AddTag(insert);
-
-			line->UpdateText(blocks);
-		}
-		else
-			assert(false);
-
-		return shift;
-	}
-};
-
-int normalize_pos(std::string const& text, int pos) {
-	int plain_len = 0;
-	bool in_block = false;
-
-	for (int i = 0, max = text.size() - 1; i < pos && i <= max; ++i) {
-		if (text[i] == '{')
-			in_block = true;
-		if (!in_block)
-			++plain_len;
-		if (text[i] == '}' && in_block)
-			in_block = false;
-	}
-
-	return plain_len;
-}
-
-/// Change a position in the active line to the same position in another one,
-/// which can have different tags or be shorter
-void move_pos_to_line(std::string const& text, int &pos, int &norm_pos) {
-	const int size = text.size();
-	bool in_block = false;
-
-	for (pos = 0; pos < size && norm_pos > 0; ++pos) {
-		if (text[pos] == '{')
-			in_block = true;
-		if (!in_block)
-			--norm_pos;
-		if (text[pos] == '}' && in_block)
-			in_block = false;
-	}
-
-	// Don't split characters of more than one byte
-	while (pos > 0 && pos < size && (text[pos] & 0xC0) == 0x80)
-		--pos;
-
-	norm_pos = normalize_pos(text, pos);
-}
-
 template<typename Func>
 void update_lines(const agi::Context *c, wxString const& undo_msg, Func&& f) {
 	const auto active_line = c->selectionController->GetActiveLine();
@@ -361,7 +207,14 @@ void toggle_override_tag(const agi::Context *c, bool (AssStyle::*field), const c
 	});
 }
 
-void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), const char *tag, const char *alt, const char *alpha) {
+void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int channel) {
+	std::string const alpha = "\\" + std::to_string(channel) + "a";
+	static constexpr agi::ass::StyleProperty color16_properties[] = {
+		agi::ass::StyleProperty::PrimaryColour16,
+		agi::ass::StyleProperty::SecondaryColour16,
+		agi::ass::StyleProperty::OutlineColour16,
+		agi::ass::StyleProperty::BackColour16
+	};
 	agi::Color initial_color;
 	const auto active_line = c->selectionController->GetActiveLine();
 	const int sel_start = c->textSelectionController->GetSelectionStart();
@@ -374,12 +227,11 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), con
 		parsed_line parsed;
 		int sel_start;
 		int norm_sel_start;
+		/// It has 16 bits and wasn't changed yet
+		bool keep_color16;
 	};
 	std::vector<line_info> lines;
 	for (auto line : sel) {
-		AssStyle const* const style = c->ass->GetStyle(line->Style);
-		agi::Color color = (style ? style->*field : AssStyle().*field);
-
 		int line_start = sel_start, line_norm_start = norm_sel_start;
 		if (line != active_line)
 			move_pos_to_line(line->Text, line_start, line_norm_start);
@@ -387,21 +239,42 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), con
 		parsed_line parsed(line);
 		int blockn = parsed.block_at_pos(line_norm_start);
 
-		int a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
-		color = parsed.get_value(blockn, color, tag, alt);
-		color.a = a;
+		std::string style_name = line->Style;
+		auto const tag = parsed.get_color(blockn, channel, style_name);
+		AssStyle const *style = c->ass->GetStyle(style_name);
+		if (!style) style = c->ass->GetStyle(line->Style);
+
+		agi::Color color = style ? style->*field : AssStyle().*field;
+		color.a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
+		bool is_color16 = false;
+		if (tag) {
+			color = agi::Color(tag->color.r, tag->color.g, tag->color.b, color.a);
+			is_color16 = tag->is_color16;
+		}
+		else if (style) {
+			// The style can have a color with 16 bits as well, which is used instead of the other one
+			auto const property = color16_properties[channel - 1];
+			if (auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, property, style->name))) {
+				color = color16->ToColor(color.a);
+				is_color16 = true;
+			}
+		}
 
 		if (line == active_line)
 			initial_color = color;
 
-		lines.push_back({color, std::move(parsed), line_start, line_norm_start});
+		lines.push_back({color, std::move(parsed), line_start, line_norm_start, is_color16});
 	}
 
 	int active_shift = 0;
 	int commit_id = -1;
 	bool ok = GetColorFromUser(c->parent, initial_color, true, [&](agi::Color new_color) {
 		for (auto& line : lines) {
-			int shift = line.parsed.set_tag(tag, new_color.GetAssOverrideFormatted(), line.norm_sel_start, line.sel_start);
+			// Don't round a color with 16 bits if only the transparency was changed
+			line.keep_color16 = line.keep_color16 && agi::Color16(new_color) == agi::Color16(line.color);
+			int shift = 0;
+			if (!line.keep_color16)
+				shift = line.parsed.set_color(channel, new_color, std::nullopt, line.norm_sel_start, line.sel_start);
 			if (new_color.a != line.color.a) {
 				shift += line.parsed.set_tag(alpha, agi::format("&H%02X&", (int)new_color.a), line.norm_sel_start, line.sel_start + shift);
 				line.color.a = new_color.a;
@@ -430,7 +303,7 @@ struct edit_color_primary final : public Command {
 	STR_HELP("Set the primary fill color (\\c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::primary, "\\c", "\\1c", "\\1a");
+		show_color_picker(c, &AssStyle::primary, 1);
 	}
 };
 
@@ -442,7 +315,7 @@ struct edit_color_secondary final : public Command {
 	STR_HELP("Set the secondary (karaoke) fill color (\\2c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::secondary, "\\2c", "", "\\2a");
+		show_color_picker(c, &AssStyle::secondary, 2);
 	}
 };
 
@@ -454,7 +327,7 @@ struct edit_color_outline final : public Command {
 	STR_HELP("Set the outline color (\\3c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::outline, "\\3c", "", "\\3a");
+		show_color_picker(c, &AssStyle::outline, 3);
 	}
 };
 
@@ -466,7 +339,7 @@ struct edit_color_shadow final : public Command {
 	STR_HELP("Set the shadow color (\\4c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::shadow, "\\4c", "", "\\4a");
+		show_color_picker(c, &AssStyle::shadow, 4);
 	}
 };
 

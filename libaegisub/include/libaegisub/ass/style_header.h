@@ -53,6 +53,10 @@ namespace agi::ass {
 	/// Would libass accept this value? If not, it ignores the header.
 	bool IsValidStyleProperty(StyleProperty property, std::string_view value);
 
+	/// Length of all markers for role and group at the start of an event, like
+	/// "{ts}{group:Songs}". They only work there, so new tags have to come after them.
+	size_t GetMarkersLength(std::string_view text);
+
 	/// Do both names mean the same style? * at the start and the case of "Default" don't matter.
 	bool IsSameStyle(std::string_view a, std::string_view b);
 

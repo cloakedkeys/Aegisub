@@ -23,6 +23,7 @@
 #include "include/aegisub/context.h"
 #include "options.h"
 #include "selection_controller.h"
+#include "tag_insertion.h"
 #include "video_controller.h"
 #include "video_display.h"
 #include "visual_tool_clip.h"
@@ -529,36 +530,7 @@ void VisualToolBase::SetSelectedOverride(std::string const& tag, std::string con
 }
 
 void VisualToolBase::SetOverride(AssDialogue* line, std::string const& tag, std::string const& value) {
-	if (!line) return;
-
-	std::string removeTag;
-	if (tag == "\\1c") removeTag = "\\c";
-	else if (tag == "\\frz") removeTag = "\\fr";
-	else if (tag == "\\pos") removeTag = "\\move";
-	else if (tag == "\\move") removeTag = "\\pos";
-	else if (tag == "\\clip") removeTag = "\\iclip";
-	else if (tag == "\\iclip") removeTag = "\\clip";
-
-	// Get block at start
-	auto blocks = line->ParseTags();
-	AssDialogueBlock *block = blocks.front().get();
-
-	if (block->GetType() == AssBlockType::OVERRIDE) {
-		auto ovr = static_cast<AssDialogueBlockOverride*>(block);
-		// Remove old of same
-		for (size_t i = 0; i < ovr->Tags.size(); i++) {
-			std::string const& name = ovr->Tags[i].Name;
-			if (tag == name || removeTag == name) {
-				ovr->Tags.erase(ovr->Tags.begin() + i);
-				i--;
-			}
-		}
-		ovr->AddTag(tag + value);
-
-		line->UpdateText(blocks);
-	}
-	else
-		line->Text = agi::Str("{", tag, value, "}", line->Text.get());
+	if (line) set_tag_at_start(*line, tag, value);
 }
 
 // If only export worked

@@ -38,6 +38,7 @@
 #include "options.h"
 
 #include <libaegisub/ass/karaoke.h>
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/karaoke_matcher.h>
 #include <libaegisub/unicode.h>
 
@@ -546,7 +547,9 @@ void DialogKanjiTimer::OnAccept(wxCommandEvent &) {
 	if (display->GetRemainingSource() > 0)
 		wxMessageBox(_("Group all of the source text."),_("Error"),wxICON_EXCLAMATION | wxOK);
 	else {
-		LinesToChange.emplace_back(currentDestinationLine, display->GetOutputLine());
+		// The text is replaced, but the role and group have to stay
+		std::string markers = currentDestinationLine->Text.get().substr(0, agi::ass::GetMarkersLength(currentDestinationLine->Text.get()));
+		LinesToChange.emplace_back(currentDestinationLine, markers + display->GetOutputLine());
 
 		currentSourceLine = FindNextStyleMatch(currentSourceLine, from_wx(SourceStyle->GetValue()));
 		currentDestinationLine = FindNextStyleMatch(currentDestinationLine, from_wx(DestStyle->GetValue()));
