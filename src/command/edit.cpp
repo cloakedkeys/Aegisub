@@ -40,6 +40,7 @@
 #include "../dialog_search_replace.h"
 #include "../dialogs.h"
 #include "../format.h"
+#include "../frame_main.h"
 #include "../include/aegisub/context.h"
 #include "../initial_line_state.h"
 #include "../libresrc/libresrc.h"
@@ -56,6 +57,7 @@
 #include <libaegisub/address_of_adaptor.h>
 #include <libaegisub/ass/color_header.h>
 #include <libaegisub/ass/karaoke.h>
+#include <libaegisub/ass/role_colors.h>
 #include <libaegisub/ass/style_header.h>
 #include <libaegisub/hdr_picker.h>
 #include <libaegisub/of_type_adaptor.h>
@@ -1301,6 +1303,48 @@ struct edit_group_other final : public validate_sel_nonempty {
 	}
 };
 
+struct edit_color_match_role final : public Command {
+	CMD_NAME("edit/color/match_role")
+	STR_MENU("&Convert Colors to Match the Role")
+	STR_DISP("Convert Colors to Match the Role")
+	STR_HELP("Convert colors of the selected lines between SDR and HDR, as signs are HDR and dialogue is SDR")
+	CMD_TYPE(COMMAND_VALIDATE)
+
+	bool Validate(const agi::Context *c) override {
+		return !c->selectionController->GetSelectedSet().empty()
+			&& agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Transfer));
+	}
+
+	void operator()(agi::Context *c) override {
+		auto const all_signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events, true);
+		std::set<const AssDialogue *> const signs(all_signs.begin(), all_signs.end());
+		auto const converter = agi::ass::RoleColorConverter::ForScript(c->ass->Info);
+
+		auto const& sel = c->selectionController->GetSelectedSet();
+		agi::ass::RoleColorConverter::Result total;
+		int without_colors = 0;
+		for (auto line : sel) {
+			agi::ass::RoleColorConverter::Result result;
+			auto const text = converter.ConvertTags(line->Text.get(), signs.contains(line), result);
+			if (result.converted) line->Text = text;
+			total.converted += result.converted;
+			total.limited += result.limited;
+			without_colors += !result.has_colors;
+		}
+		if (total.converted)
+			c->ass->Commit(_("convert colors"), AssFile::COMMIT_DIAG_TEXT, -1, sel.size() == 1 ? *sel.begin() : nullptr);
+
+		wxString message = total.converted
+			? fmt_plural(total.converted, "One color was converted.", "%d colors were converted.", total.converted)
+			: _("All colors already match the role of their lines.");
+		if (total.limited)
+			message += " " + fmt_plural(total.limited, "One of them doesn't exist in SDR.", "%d of them don't exist in SDR.", total.limited);
+		if (without_colors)
+			message += " " + fmt_plural(without_colors, "One line only has the colors of its style.", "%d lines only have the colors of their styles.", without_colors);
+		c->frame->StatusTimeout(message);
+	}
+};
+
 struct edit_insert_original final : public Command {
 	CMD_NAME("edit/insert_original")
 	STR_DISP("Insert Original")
@@ -1358,6 +1402,7 @@ namespace cmd {
 		reg(std::make_unique<edit_group_songs>());
 		reg(std::make_unique<edit_group_logos>());
 		reg(std::make_unique<edit_group_other>());
+		reg(std::make_unique<edit_color_match_role>());
 		reg(std::make_unique<edit_clear>());
 		reg(std::make_unique<edit_clear_text>());
 	}
