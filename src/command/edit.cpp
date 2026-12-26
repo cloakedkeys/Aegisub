@@ -233,7 +233,8 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 	auto const transfer = agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Transfer);
 	std::set<const AssDialogue *> signs;
 	if (agi::ass::IsHDRTransfer(transfer)) {
-		auto const all_signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events);
+		// Comments could be used again later, so their colors have to be right as well
+		auto const all_signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events, true);
 		signs.insert(all_signs.begin(), all_signs.end());
 	}
 

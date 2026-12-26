@@ -25,8 +25,9 @@
 /// Signs are all lines libass doesn't treat as dialogue. In scripts for HDR, only
 /// their colors are HDR. These functions use the parts of an AssFile.
 
-/// Get all signs. Comments are never signs.
-std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events);
+/// Get all signs
+/// @param include_comments Also get comments which would be signs otherwise
+std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, bool include_comments = false);
 
 /// Get the names of all groups in a script which can be hidden. The first ones are
 /// always "Dialogue" and "Signs", for everything without another group. This is
