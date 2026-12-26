@@ -95,6 +95,11 @@ TEST(lagi_signs, role) {
 	script.AddLine("{ts}9", "Song");
 	script.AddLine("{\\pos(1,2)}10", "Sign", true);
 	EXPECT_EQ("{\\pos(1,2)}2|{ts}3|6|{ts}9|", script.Signs());
+
+	// Data of automation scripts is saved in front of the marker
+	for (auto& line : script.events) line.ExtradataIds = std::vector<uint32_t>{1, 23};
+	EXPECT_EQ("Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{=1=23}1", script.events.front().GetEntryData());
+	EXPECT_EQ("{\\pos(1,2)}2|{ts}3|6|{ts}9|", script.Signs());
 }
 
 TEST(lagi_signs, no_signs) {
