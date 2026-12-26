@@ -715,7 +715,9 @@ namespace Automation4 {
 	std::vector<AssEntry *> LuaAssFile::ProcessingComplete(wxString const& undo_description)
 	{
 		auto apply_lines = [&](std::vector<AssEntry *> const& lines) {
-			if (script_info_copied)
+			// Lines of the script info section are null until the script changes one of
+			// them, which could also be after this undo point. Then the old ones stay.
+			if (std::find(lines.begin(), lines.end(), nullptr) == lines.end())
 				ass->Info.clear();
 			ass->Styles.clear();
 			ass->Events.clear();
