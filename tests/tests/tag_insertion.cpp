@@ -76,6 +76,29 @@ TEST(aegisub_tags, set_tag) {
 	EXPECT_EQ("{\\b1}", set_tag("|", "\\b", "1"));
 }
 
+// \r resets everything before it
+TEST(aegisub_tags, set_tag_after_reset) {
+	EXPECT_EQ("{\\b0\\r\\b1}Text", set_tag("|{\\b0\\r}Text", "\\b", "1"));
+	EXPECT_EQ("{\\b0\\r\\b1}Text", set_tag("|{\\b0\\r\\b0}Text", "\\b", "1"));
+	EXPECT_EQ("{\\b1\\rSign\\b1\\i1}Text", set_tag("|{\\b1\\rSign\\b0\\i1\\b0}Text", "\\b", "1"));
+	EXPECT_EQ("{\\r\\fs20\\r\\fs30}Text", set_tag("|{\\r\\fs20\\r}Text", "\\fs", "30"));
+}
+
+TEST(aegisub_tags, get_value_after_reset) {
+	auto get = [](std::string const& text) {
+		AssDialogue line;
+		line.Text = text;
+		parsed_line parsed(&line);
+		return parsed.get_value(parsed.blocks.size() - 1, -1, "\\b");
+	};
+	EXPECT_EQ(-1, get("Text"));
+	EXPECT_EQ(1, get("{\\b1}Text"));
+	EXPECT_EQ(1, get("{\\b0}Te{\\i1\\b1}xt"));
+	EXPECT_EQ(-1, get("{\\b1\\r}Text"));
+	EXPECT_EQ(-1, get("{\\b1}Te{\\rSign}xt"));
+	EXPECT_EQ(0, get("{\\b1\\r\\b0}Text"));
+}
+
 TEST(aegisub_tags, markers_stay_in_front) {
 	for (std::string markers : {"{ts}", "{dialogue}", "{group:Songs}", "{ts}{group:My group}", "{group:a,b}{dialogue}{ts}"}) {
 		EXPECT_EQ(markers + "{\\b1}Text", set_tag("|" + markers + "Text", "\\b", "1"));
@@ -169,9 +192,9 @@ TEST(aegisub_tags, get_color) {
 		AssDialogue line;
 		line.Text = text;
 		parsed_line parsed(&line);
-		std::string style = "Default";
-		auto tag = parsed.get_color(parsed.blocks.size() - 1, channel, style);
-		return (tag ? tag->color.GetHexFormatted() + (tag->is_color16 ? " 16" : " 8") : "none") + " " + style;
+		int blockn = parsed.blocks.size() - 1;
+		auto tag = parsed.get_color(blockn, channel);
+		return (tag ? tag->color.GetHexFormatted() + (tag->is_color16 ? " 16" : " 8") : "none") + " " + parsed.get_style(blockn);
 	};
 	EXPECT_EQ("none Default", get("Text"));
 	EXPECT_EQ("#FF0000 8 Default", get("{\\c&H0000FF&}Text"));
@@ -188,7 +211,7 @@ TEST(aegisub_tags, get_color) {
 	EXPECT_EQ("none Default", get("{\\rSign\\c&H0000FF&\\r}Text"));
 	EXPECT_EQ("none Sign", get("{\\c&H0000FF&\\rSign}Text"));
 	EXPECT_EQ("none Sign", get("{\\rSign\\1hc" C16 "\\1c}Te{\\b1}xt"));
-	EXPECT_EQ("#FF0000 8 Default", get("{\\rSign\\c&H0000FF&}Text"));
+	EXPECT_EQ("#FF0000 8 Sign", get("{\\rSign\\c&H0000FF&}Text"));
 	// Ignored
 	EXPECT_EQ("#FF0000 8 Default", get("{\\c&H0000FF&\\1hc&HFF&}Text"));
 }

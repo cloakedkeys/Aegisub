@@ -190,15 +190,20 @@ void update_lines(const agi::Context *c, wxString const& undo_msg, Func&& f) {
 		c->textSelectionController->SetSelection(sel_start + active_sel_shift, sel_end + active_sel_shift);
 }
 
+/// Get the style used at a block
+AssStyle const& get_style(const agi::Context *c, parsed_line const& line, int blockn) {
+	static const AssStyle default_style;
+	AssStyle const *style = c->ass->GetStyle(line.get_style(blockn));
+	if (!style) style = c->ass->GetStyle(line.line->Style);
+	return style ? *style : default_style;
+}
+
 void toggle_override_tag(const agi::Context *c, bool (AssStyle::*field), const char *tag, wxString const& undo_msg) {
 	update_lines(c, undo_msg, [&](AssDialogue *line, int sel_start, int sel_end, int norm_sel_start, int norm_sel_end) {
-		AssStyle const* const style = c->ass->GetStyle(line->Style);
-		bool state = style ? style->*field : AssStyle().*field;
-
 		parsed_line parsed(line);
 		int blockn = parsed.block_at_pos(norm_sel_start);
 
-		state = parsed.get_value(blockn, state, tag);
+		bool state = parsed.get_value(blockn, get_style(c, parsed, blockn).*field, tag);
 
 		int shift = parsed.set_tag(tag, state ? "0" : "1", norm_sel_start, sel_start);
 		if (sel_start != sel_end)
@@ -239,25 +244,18 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 		parsed_line parsed(line);
 		int blockn = parsed.block_at_pos(line_norm_start);
 
-		std::string style_name = line->Style;
-		auto const tag = parsed.get_color(blockn, channel, style_name);
-		AssStyle const *style = c->ass->GetStyle(style_name);
-		if (!style) style = c->ass->GetStyle(line->Style);
-
-		agi::Color color = style ? style->*field : AssStyle().*field;
+		AssStyle const& style = get_style(c, parsed, blockn);
+		agi::Color color = style.*field;
 		color.a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
 		bool is_color16 = false;
-		if (tag) {
+		if (auto tag = parsed.get_color(blockn, channel)) {
 			color = agi::Color(tag->color.r, tag->color.g, tag->color.b, color.a);
 			is_color16 = tag->is_color16;
 		}
-		else if (style) {
-			// The style can have a color with 16 bits as well, which is used instead of the other one
-			auto const property = color16_properties[channel - 1];
-			if (auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, property, style->name))) {
-				color = color16->ToColor(color.a);
-				is_color16 = true;
-			}
+		// The style can have a color with 16 bits as well, which is used instead of the other one
+		else if (auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, color16_properties[channel - 1], style.name))) {
+			color = color16->ToColor(color.a);
+			is_color16 = true;
 		}
 
 		if (line == active_line)
@@ -404,19 +402,15 @@ struct edit_font final : public Command {
 
 		auto font_for_line = [&](parsed_line const& line) -> wxFont {
 			const int blockn = line.block_at_pos(insertion_point);
-
-			const AssStyle *style = c->ass->GetStyle(line.line->Style);
-			const AssStyle default_style;
-			if (!style)
-				style = &default_style;
+			const AssStyle& style = get_style(c, line, blockn);
 
 			return wxFont(
-				line.get_value(blockn, (int)style->fontsize, "\\fs"),
+				line.get_value(blockn, (int)style.fontsize, "\\fs"),
 				wxFONTFAMILY_DEFAULT,
-				line.get_value(blockn, style->italic, "\\i") ? wxFONTSTYLE_ITALIC : wxFONTSTYLE_NORMAL,
-				line.get_value(blockn, style->bold, "\\b") ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL,
-				line.get_value(blockn, style->underline, "\\u"),
-				to_wx(line.get_value(blockn, style->font, "\\fn")));
+				line.get_value(blockn, style.italic, "\\i") ? wxFONTSTYLE_ITALIC : wxFONTSTYLE_NORMAL,
+				line.get_value(blockn, style.bold, "\\b") ? wxFONTWEIGHT_BOLD : wxFONTWEIGHT_NORMAL,
+				line.get_value(blockn, style.underline, "\\u"),
+				to_wx(line.get_value(blockn, style.font, "\\fn")));
 		};
 
 		const wxFont initial = font_for_line(active);
