@@ -106,3 +106,34 @@ TEST(lagi_color, ssa) {
 	EXPECT_EQ("16711807", agi::Color(127, 0, 255).GetSsaFormatted());
 	EXPECT_EQ("1056816", agi::Color(48, 32, 16).GetSsaFormatted());
 }
+
+TEST(lagi_color, color16_parse) {
+	using agi::Color16;
+	const Color16 color(0xC056, 0xA034, 0x8012);
+	for (auto str : {"&H8012A034C056&", "&h8012a034c056&", "&H8012A034C056", "8012A034C056&", "8012A034C056"})
+		EXPECT_EQ(color, Color16::Parse(str)) << str;
+	for (auto str : {"", "&H&", "&H80A0C0&", "&H8012A034C05&", "&H8012A034C0567&", "&H8012A034C05G&", "&H8012A034C056&&",
+			" &H8012A034C056&", "&H8012A034C056& ", "&H 012A034C056&", "&H-012A034C056&", "&H+012A034C056&", "&H0x12A034C056&",
+			"&&H8012A034C056&", "H8012A034C056&"})
+		EXPECT_EQ(std::nullopt, Color16::Parse(str)) << str;
+}
+
+TEST(lagi_color, color16_convert) {
+	using agi::Color16;
+	EXPECT_EQ("&H8012A034C056&", Color16(0xC056, 0xA034, 0x8012).GetAssFormatted());
+	EXPECT_EQ("&H00000001FFFF&", Color16(0xFFFF, 1, 0).GetAssFormatted());
+	EXPECT_EQ(agi::Color(0xC0, 0xA0, 0x80, 0x12), Color16(0xC056, 0xA034, 0x8012).ToColor(0x12));
+
+	for (int i = 0; i < 256; ++i) {
+		const unsigned char c = i;
+		EXPECT_EQ(Color16(i * 257, 0, 0xFFFF), Color16(agi::Color(c, 0, 255, 7)));
+		EXPECT_EQ(agi::Color(c, 0, 255), Color16(agi::Color(c, 0, 255, 7)).ToColor());
+	}
+
+	// Always the closest one
+	for (int i = 0; i < 65536; ++i) {
+		const int c = Color16(i, 0, 0).ToColor().r;
+		ASSERT_LE(std::abs(i - c * 257), 128) << i;
+		ASSERT_EQ(Color16(i, i, i), Color16::Parse(Color16(i, i, i).GetAssFormatted()));
+	}
+}

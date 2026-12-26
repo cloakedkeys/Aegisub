@@ -18,6 +18,8 @@
 
 #include "libaegisub/format.h"
 
+#include <charconv>
+
 namespace agi {
 
 Color::Color(unsigned char r, unsigned char g, unsigned char b, unsigned char a)
@@ -51,6 +53,30 @@ std::string Color::GetRgbFormatted() const {
 		return agi::format("rgba(%d, %d, %d, %d)", r, g, b, a);
 	else
 		return agi::format("rgb(%d, %d, %d)", r, g, b);
+}
+
+std::optional<Color16> Color16::Parse(std::string_view str) {
+	if (str.starts_with("&H") || str.starts_with("&h"))
+		str.remove_prefix(2);
+	if (str.ends_with('&'))
+		str.remove_suffix(1);
+	if (str.size() != 12)
+		return std::nullopt;
+
+	uint64_t value;
+	auto [end, error] = std::from_chars(str.data(), str.data() + str.size(), value, 16);
+	if (error != std::errc() || end != str.data() + str.size())
+		return std::nullopt;
+	return Color16(value & 0xFFFF, (value >> 16) & 0xFFFF, (value >> 32) & 0xFFFF);
+}
+
+Color Color16::ToColor(unsigned char alpha) const {
+	auto convert = [](uint32_t c) { return static_cast<unsigned char>((c * 255 + 32767) / 65535); };
+	return Color(convert(r), convert(g), convert(b), alpha);
+}
+
+std::string Color16::GetAssFormatted() const {
+	return agi::format("&H%04X%04X%04X&", b, g, r);
 }
 
 }
