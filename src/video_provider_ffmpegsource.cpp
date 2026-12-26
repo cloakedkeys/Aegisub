@@ -44,6 +44,7 @@
 #include <libaegisub/hdr.h>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <string_view>
 
@@ -102,7 +103,8 @@ std::optional<agi::hdr::ColorInfo> GetHDRColor(const FFMS_Frame *frame) {
 	color.transfer = frame->TransferCharateristics;
 	color.matrix = frame->ColorSpace;
 	color.full_range = frame->ColorRange == FFMS_CR_JPEG;
-	if (frame->HasMasteringDisplayLuminance)
+	// Broken files can contain anything, and NaN is never equal to itself
+	if (frame->HasMasteringDisplayLuminance && std::isfinite(frame->MasteringDisplayMaxLuminance) && frame->MasteringDisplayMaxLuminance > 0)
 		color.peak = frame->MasteringDisplayMaxLuminance;
 	if (!color.IsSupported()) return std::nullopt;
 	return color;
@@ -398,6 +400,9 @@ void FFmpegSourceVideoProvider::GetFrame(int n, VideoFrame &out) {
 	out.hdr.clear();
 
 	if (HDRColor) {
+		// The buffer can still have an old frame, which would also be cached
+		out.data.clear();
+
 		auto format = std::find_if(std::begin(hdr_formats), std::end(hdr_formats),
 			[&](HDRFormat const& f) { return FFMS_GetPixFmt(f.name) == frame->ConvertedPixelFormat; });
 		if (format == std::end(hdr_formats))
