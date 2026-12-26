@@ -25,6 +25,7 @@ libaegisub_src = [
     'common/format.cpp',
     'common/fs.cpp',
     'common/hdr.cpp',
+    'common/hdr_picker.cpp',
     'common/hotkey.cpp',
     'common/io.cpp',
     'common/json.cpp',

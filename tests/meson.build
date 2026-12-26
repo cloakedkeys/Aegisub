@@ -28,6 +28,7 @@ tests_src = [
     'tests/format.cpp',
     'tests/fs.cpp',
     'tests/hdr.cpp',
+    'tests/hdr_picker.cpp',
     'tests/hotkey.cpp',
     'tests/iconv.cpp',
     'tests/ifind.cpp',

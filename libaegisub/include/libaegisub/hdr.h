@@ -123,7 +123,8 @@ namespace agi::hdr {
 
 		explicit operator bool() const { return is_needed; }
 		/// Convert R, G and B from 0 to 1. Colors which don't exist in the target are clipped.
-		void Convert(float (&rgb)[3]) const;
+		/// @return False if this was the case
+		bool Convert(float (&rgb)[3]) const;
 	};
 
 	/// Part of subtitles: premultiplied R, G, B and A with 16 bits
