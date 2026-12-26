@@ -183,6 +183,14 @@ TEST(lagi_color_header, codes) {
 	EXPECT_FALSE(IsHDRTransfer("Linear"));
 }
 
+TEST(lagi_color_header, reference_white) {
+	EXPECT_EQ(203, GetReferenceWhite(""));
+	EXPECT_EQ(100, GetReferenceWhite(" 100 "));
+	EXPECT_EQ(203, GetReferenceWhite("invalid"));
+	EXPECT_EQ(203, GetReferenceWhite("0"));
+	EXPECT_EQ(1, GetReferenceWhite("0.001"));
+}
+
 TEST(lagi_color_header, headers_for_video) {
 	EXPECT_EQ("BT.2020|PQ|HDR", headers_for(9, 16));
 	EXPECT_EQ("BT.2020|HLG|HDR", headers_for(9, 18));

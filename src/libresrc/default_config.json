@@ -447,6 +447,7 @@
 
 	"Tool" : {
 		"Colour Picker" : {
+			"Average Pixels" : false,
 			"Mode" : 4,
 			"Recent Colours" : [
 				{"color" : "&H000000&"},

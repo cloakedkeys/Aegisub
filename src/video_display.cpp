@@ -636,6 +636,22 @@ bool VideoDisplay::ToolIsType(std::type_info const& type) const {
 	return toolp && typeid(*toolp) == type;
 }
 
+std::optional<wxPoint> VideoDisplay::GetVideoPixel(wxPoint screen_position) const {
+	auto const provider = con->project->VideoProvider();
+	if (!provider || content_width <= 0 || content_height <= 0 || !IsShownOnScreen()) return {};
+
+	wxPoint const position = ScreenToClient(screen_position);
+	// Another window can be in front of the video
+	if (!GetClientRect().Contains(position) || wxFindWindowAtPoint(screen_position) != this) return {};
+
+	double const x = ((position.x + 0.5) * scale_factor - content_left) / content_width;
+	double const y = ((position.y + 0.5) * scale_factor - content_top) / content_height;
+	if (x < 0 || y < 0 || x >= 1 || y >= 1) return {};
+	// Rounding could lead to the pixel after the last one
+	return wxPoint(std::min<int>(x * provider->GetWidth(), provider->GetWidth() - 1),
+		std::min<int>(y * provider->GetHeight(), provider->GetHeight() - 1));
+}
+
 Vector2D VideoDisplay::GetMousePosition() const {
 	return last_mouse_pos ? tool->ToScriptCoords(last_mouse_pos) : last_mouse_pos;
 }

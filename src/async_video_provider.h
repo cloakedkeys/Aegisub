@@ -112,6 +112,10 @@ public:
 	/// @brief raw   Get raw frame without subtitles
 	std::shared_ptr<VideoFrame> GetFrame(int frame, double time, bool raw = false);
 
+	/// @brief Synchronously get a frame as it is in the video, without subtitles and tone mapping
+	/// @throws VideoProviderError
+	VideoFrame GetSourceFrame(int frame);
+
 	/// @brief Synchronously get the subtitles with transparent background
 	/// @brief time  Exact start time of the frame in seconds
 	///

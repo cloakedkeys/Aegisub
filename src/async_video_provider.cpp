@@ -283,6 +283,12 @@ std::shared_ptr<VideoFrame> AsyncVideoProvider::GetFrame(int frame, double time,
 	return ret;
 }
 
+VideoFrame AsyncVideoProvider::GetSourceFrame(int frame) {
+	VideoFrame result;
+	worker->Sync([&]{ source_provider->GetFrame(frame, result); });
+	return result;
+}
+
 void AsyncVideoProvider::SetHiddenGroups(std::vector<std::string> groups) {
 	uint_fast32_t req_version = ++version;
 

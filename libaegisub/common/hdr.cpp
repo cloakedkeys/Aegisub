@@ -408,8 +408,8 @@ ColorConverter::ColorConverter(int from_primaries, int from_transfer, int to_pri
 	luma_to = get_luma(to_primaries);
 }
 
-void ColorConverter::Convert(float (&rgb)[3]) const {
-	if (!is_needed) return;
+bool ColorConverter::Convert(float (&rgb)[3]) const {
+	if (!is_needed) return true;
 
 	auto get_luminance = [](std::array<double, 3> const& color, std::array<double, 3> const& luma) {
 		return color[0] * luma[0] + color[1] * luma[1] + color[2] * luma[2];
@@ -432,17 +432,26 @@ void ColorConverter::Convert(float (&rgb)[3]) const {
 		for (auto& value : color) value *= factor;
 	}
 
+	// Tiny differences are only rounding errors
+	constexpr double tolerance = 0.001;
+	double const max = std::max({color[0], color[1], color[2]});
+	bool fits = true;
 	std::array<double, 3> result;
-	for (int i = 0; i < 3; ++i)
-		result[i] = std::max(matrix[i][0] * color[0] + matrix[i][1] * color[1] + matrix[i][2] * color[2], 0.);
+	for (int i = 0; i < 3; ++i) {
+		double const value = matrix[i][0] * color[0] + matrix[i][1] * color[1] + matrix[i][2] * color[2];
+		if (value < -tolerance * max) fits = false;
+		result[i] = std::max(value, 0.);
+	}
 
 	if (to == TRANSFER_HLG) {
 		double const luminance = get_luminance(result, luma_to) / HLG_PEAK;
 		double const factor = luminance > 0 ? std::pow(luminance, 1 / HLG_GAMMA - 1) / HLG_PEAK : 0;
 		for (auto& value : result) value *= factor;
 	}
+	double const limit = to == TRANSFER_PQ ? 10000 : to == TRANSFER_HLG ? 1 : white;
 	for (int i = 0; i < 3; ++i) {
 		double value = result[i];
+		if (value > limit * (1 + tolerance)) fits = false;
 		switch (to) {
 			case TRANSFER_PQ:     value = linear_to_pq(std::min(value, 10000.)); break;
 			case TRANSFER_HLG:    value = scene_to_hlg(value); break;
@@ -451,6 +460,7 @@ void ColorConverter::Convert(float (&rgb)[3]) const {
 		}
 		rgb[i] = std::clamp(value, 0., 1.);
 	}
+	return fits;
 }
 
 void DialogueLayer::DrawSigns(std::vector<Region> const& regions, uint16_t *rgb, int frame_width, int frame_height, ToneMapper const& mapper) {

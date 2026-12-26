@@ -128,11 +128,13 @@ std::optional<tag_color> parsed_line::get_color(int blockn, int channel) const {
 
 			// Without a value it resets the color to the one of the style
 			if (t.Params[0].omitted) return std::nullopt;
-			if (!is_color16)
-				return tag_color{t.Params[0].Get<agi::Color>(), false};
+			if (!is_color16) {
+				auto const color = t.Params[0].Get<agi::Color>();
+				return tag_color{color, false, agi::Color16(color)};
+			}
 			// Invalid ones are ignored
 			if (auto color = agi::Color16::Parse(t.Params[0].Get<std::string>()))
-				return tag_color{color->ToColor(), true};
+				return tag_color{color->ToColor(), true, *color};
 		}
 	}
 	return std::nullopt;

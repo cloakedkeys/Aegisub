@@ -51,9 +51,9 @@ struct Script {
 		events.push_back(*new AssDialogue((comment ? "Comment: 0,0:00:00.00,0:00:01.00," : "Dialogue: 0,0:00:00.00,0:00:01.00,") + style + ",,0,0,0,," + text));
 	}
 
-	std::string Signs() const {
+	std::string Signs(bool include_comments = false) const {
 		std::string result;
-		for (auto line : GetSigns(info, styles, events)) result += line->Text.get() + "|";
+		for (auto line : GetSigns(info, styles, events, include_comments)) result += line->Text.get() + "|";
 		return result;
 	}
 
@@ -244,6 +244,22 @@ TEST(lagi_signs, only_drawn_colors) {
 		{"{\\pos(1,2)\\1c&H808080&}Sign without a marker", gray},
 	})
 		EXPECT_NEAR(peak, peak_of(text), 0.01) << text;
+}
+
+TEST(lagi_signs, comments) {
+	Script script;
+	script.AddStyle("Default");
+	script.AddStyle("Sign");
+	script.info.emplace_back("Style Role", "Typesetting=Sign");
+	script.AddLine("{ts}1");
+	script.AddLine("{ts}2", "Default", true);
+	script.AddLine("3", "Sign", true);
+	script.AddLine("{dialogue}4", "Sign", true);
+	script.AddLine("5", "Default", true);
+	script.AddLine("6");
+	EXPECT_EQ("{ts}1|", script.Signs());
+	EXPECT_EQ("{ts}1|{ts}2|3|", script.Signs(true));
+	EXPECT_TRUE(script.events.back().Comment == false && std::next(script.events.begin())->Comment);
 }
 
 TEST(lagi_signs, styles) {

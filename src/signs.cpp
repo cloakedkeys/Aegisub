@@ -237,7 +237,7 @@ public:
 };
 }
 
-std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events) {
+std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, bool include_comments) {
 	std::string script = "[Script Info]\n";
 	for (auto const& line : info) script += line.GetEntryData() + '\n';
 	script += "[V4+ Styles]\n";
@@ -245,8 +245,14 @@ std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, Entr
 	script += "[Events]\n";
 	std::vector<const AssDialogue *> lines;
 	for (auto const& line : events) {
-		if (line.Comment) continue;
-		script += line.GetEntryData() + '\n';
+		if (line.Comment) {
+			if (!include_comments) continue;
+			AssDialogue copy(line);
+			copy.Comment = false;
+			script += copy.GetEntryData() + '\n';
+		}
+		else
+			script += line.GetEntryData() + '\n';
 		lines.push_back(&line);
 	}
 

@@ -121,6 +121,10 @@ int GetTransferCode(std::string_view transfer) {
 	return value ? value->code : hdr::TRANSFER_SRGB;
 }
 
+double GetReferenceWhite(std::string_view value) {
+	return std::max(parse_luminance(TrimHeader(value)).value_or(203), 1.);
+}
+
 VideoHeaders GetHeadersForVideo(hdr::ColorInfo const& color) {
 	VideoHeaders headers{};
 	// Both have the same primaries

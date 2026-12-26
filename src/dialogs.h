@@ -38,6 +38,12 @@ struct ResampleSettings;
 /// @return Did the user accept the new color?
 bool GetColorFromUser(wxWindow *parent, agi::Color original, bool alpha, std::function<void (agi::Color)> callback);
 
+/// @brief Get a color for a sign in a script for HDR
+/// @param original, alpha Current color in the color space of the script, and its transparency
+/// @param callback Called for each change by the user
+/// @return Did the user agree? If not, the caller has to restore the original color.
+bool GetHDRColorFromUser(wxWindow *parent, const agi::Context *c, agi::Color16 original, unsigned char alpha, std::function<void (agi::Color16, unsigned char)> callback);
+
 /// Ask the user to pick an autosaved file to open
 /// @return Path to file or empty string if canceled
 std::string PickAutosaveFile(wxWindow *parent);

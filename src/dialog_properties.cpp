@@ -238,8 +238,8 @@ DialogProperties::DialogProperties(agi::Context *c)
 	PeakLuminance = make_text(ColorHeader::PeakLuminance, "1000");
 	Transfer->SetToolTip(_("PQ and HLG are for HDR. The colors of signs are HDR then, but those of dialogue aren't."));
 	ColorMatch->SetToolTip(_("Video: signs match the colors of a specific video. Generic: the script is for any video, so players convert the colors."));
-	ReferenceWhite->SetToolTip(_("Luminance of white in SDR, in cd/m\u00B2. The default is 203."));
-	PeakLuminance->SetToolTip(_("Luminance of the brightest color used by signs, in cd/m\u00B2. Players only need it to show signs for HDR on SDR video. The default is 1000."));
+	ReferenceWhite->SetToolTip(_(L"Luminance of white in SDR, in cd/m\u00B2. The default is 203."));
+	PeakLuminance->SetToolTip(_(L"Luminance of the brightest color used by signs, in cd/m\u00B2. Players only need it to show signs for HDR on SDR video. The default is 1000."));
 
 	auto MatchVideo = new wxButton(color_box, -1, _("&Match video"));
 	MatchVideo->SetToolTip(_("Set everything for signs which have exactly the same colors as the video, including the YCbCr Matrix"));

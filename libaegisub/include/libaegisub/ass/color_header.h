@@ -63,6 +63,9 @@ namespace agi::ass {
 	int GetPrimariesCode(std::string_view primaries, std::string_view transfer);
 	int GetTransferCode(std::string_view transfer);
 
+	/// Get the luminance of white in SDR in cd/m^2 as used by players, from the value of "Reference White"
+	double GetReferenceWhite(std::string_view value);
+
 	struct VideoHeaders {
 		/// Empty if the video doesn't specify it, or if there is no value for it
 		std::string_view primaries;
