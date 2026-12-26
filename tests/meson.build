@@ -49,6 +49,7 @@ tests_src = [
     'tests/signs.cpp',
     'tests/split.cpp',
     'tests/style_header.cpp',
+    'tests/subtitles_provider.cpp',
     'tests/syntax_highlight.cpp',
     'tests/tag_insertion.cpp',
     'tests/thesaurus.cpp',
@@ -67,9 +68,12 @@ tests_src = [
     '../src/ass_karaoke.cpp',
     '../src/ass_override.cpp',
     '../src/ass_style.cpp',
+    '../src/compat.cpp',
     '../src/float_to_string.cpp',
     '../src/signs.cpp',
+    '../src/subtitles_provider_libass.cpp',
     '../src/tag_insertion.cpp',
+    '../src/video_frame.cpp',
 ]
 
 tests_inc = include_directories('support', '../src')

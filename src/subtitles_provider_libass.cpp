@@ -47,7 +47,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <boost/gil.hpp>
 #include <cmath>
 #include <memory>
 #include <mutex>
@@ -91,20 +90,26 @@ class LibassSubtitlesProvider final : public SubtitlesProvider {
 	std::shared_ptr<cache_thread_shared> shared;
 	ASS_Track* ass_track = nullptr;
 	std::vector<std::string> hidden_groups;
-	/// Only created if it's needed, and only valid for the current renderer
+	/// Only valid for the current renderer and the colors below
 	std::unique_ptr<ASS_Compositor, decltype(&ass_compositor_free)> compositor{nullptr, ass_compositor_free};
 	agi::hdr::DialogueLayer dialogue_layer;
 
-	/// Everything the conversion of signs depends on
-	struct ColorSpaces {
-		int script_primaries, script_transfer, video_primaries, video_transfer;
-		double white;
-		bool operator==(ColorSpaces const&) const = default;
-	} sign_spaces{};
+	/// Everything the conversion of colors depends on
+	struct Colors {
+		/// Signs of scripts for HDR are part of HDR video, so they're drawn before tone mapping
+		bool signs_in_hdr = false;
+		bool is_hdr_video = false;
+		int video_primaries = 0, video_transfer = 0;
+		int script_primaries = 0, script_transfer = 0, match = 0;
+		double white = 0, peak = 0;
+		bool operator==(Colors const&) const = default;
+	} colors;
 	agi::hdr::ColorConverter script_converter, font_converter;
 
-	/// Draw signs of a script for HDR before tone mapping, and dialogue after it
-	void DrawOnHDR(VideoFrame &frame, long long time);
+	void SetColors(Colors const& new_colors);
+	void ConvertColor(float rgb[3], ASS_ColorSource source, ASS_RegionRole role) const;
+	/// Draw signs before tone mapping, and dialogue after it
+	void DrawOnHDR(VideoFrame &frame, const ASS_Region *regions);
 
 	ASS_Renderer *renderer() {
 		if (shared->ready)
@@ -140,6 +145,7 @@ public:
 		if (ass_track) ass_free_track(ass_track);
 		ass_track = ass_read_memory(library, const_cast<char *>(data), len, nullptr);
 		if (!ass_track) throw agi::InternalError("libass failed to load subtitles.");
+		ass_track_set_feature(ass_track, ASS_FEATURE_COLOR_GLYPHS, 1);
 		for (auto const& group : hidden_groups)
 			ass_track_set_group_hidden(ass_track, group.c_str(), 1);
 	}
@@ -190,11 +196,6 @@ LibassSubtitlesProvider::~LibassSubtitlesProvider() {
 	if (ass_track) ass_free_track(ass_track);
 }
 
-#define _r(c) ((c)>>24)
-#define _g(c) (((c)>>16)&0xFF)
-#define _b(c) (((c)>>8)&0xFF)
-#define _a(c) ((c)&0xFF)
-
 bool IsHDRScript(const ASS_Track *track) {
 	return track->TransferFunction == ASS_TRANSFER_PQ || track->TransferFunction == ASS_TRANSFER_HLG;
 }
@@ -220,55 +221,82 @@ int GetScriptTransfer(const ASS_Track *track) {
 	}
 }
 
-/// Get the conversion for drawing on 8-bit frames
-agi::hdr::ColorConverter GetConverterForSDR(const ASS_Track *track, VideoFrame const& frame, bool is_hdr_video) {
-	int const srgb = agi::hdr::TRANSFER_SRGB;
-	int const video_primaries = agi::hdr::IsKnownPrimaries(frame.color.primaries) ? frame.color.primaries : 1;
-
-	// HDR video already is sRGB after tone mapping
-	if (is_hdr_video)
-		return {GetScriptPrimaries(track), GetScriptTransfer(track), 1, srgb};
-	// libass already converts signs to sRGB
-	if (IsHDRScript(track))
-		return {1, srgb, video_primaries, srgb};
-	if (track->ColorMatch == ASS_COLOR_MATCH_GENERIC)
-		return {GetScriptPrimaries(track), GetScriptTransfer(track), video_primaries, srgb};
-	// Colors for SDR are supposed to match SDR video, whatever the script declares
-	return {};
+/// Blend premultiplied B, G, R and A with 8 bits
+void Blend(VideoFrame &frame, const ASS_Region *region) {
+	for (; region; region = region->next) {
+		for (int y = 0; y < region->h; ++y) {
+			auto src = static_cast<const uint8_t *>(region->bitmap) + ptrdiff_t(y) * region->stride;
+			int const row = frame.flipped ? frame.height - 1 - region->dst_y - y : region->dst_y + y;
+			auto dst = &frame.data[size_t(row) * frame.pitch + size_t(region->dst_x) * 4];
+			for (int x = 0; x < region->w; ++x, src += 4, dst += 4) {
+				int const transparency = 255 - src[3];
+				for (int i = 0; i < 3; ++i)
+					dst[i] = src[i] + (dst[i] * transparency + 127) / 255;
+				dst[3] = 0;
+			}
+		}
+	}
 }
 
-void LibassSubtitlesProvider::DrawOnHDR(VideoFrame &frame, long long time) {
-	ColorSpaces const spaces{
-		GetScriptPrimaries(ass_track),
-		GetScriptTransfer(ass_track),
-		agi::hdr::IsKnownPrimaries(frame.color.primaries) ? frame.color.primaries : 9,
-		frame.color.transfer,
-		ass_track->ReferenceWhite > 0 ? std::max(ass_track->ReferenceWhite, 1.) : 203
-	};
-	if (!compositor || spaces != sign_spaces) {
-		if (!compositor)
-			compositor.reset(ass_compositor_new(renderer(), ASS_PIXFMT_RGBA16));
-		if (!compositor) throw agi::InternalError("Failed to create a compositor");
+void LibassSubtitlesProvider::SetColors(Colors const& new_colors) {
+	if (compositor && new_colors == colors) return;
 
-		sign_spaces = spaces;
-		script_converter = {spaces.script_primaries, spaces.script_transfer, spaces.video_primaries, spaces.video_transfer, spaces.white};
-		font_converter = {1, agi::hdr::TRANSFER_SRGB, spaces.video_primaries, spaces.video_transfer, spaces.white};
-		ass_compositor_set_color_func(compositor.get(), [](float rgb[3], ASS_ColorSource source, ASS_RegionRole role, void *data) {
-			// Dialogue is sRGB, also in scripts for HDR
-			if (role != ASS_ROLE_TYPESETTING) return;
-			auto const provider = static_cast<const LibassSubtitlesProvider *>(data);
-			float color[] = {rgb[0], rgb[1], rgb[2]};
-			(source == ASS_COLOR_SCRIPT ? provider->script_converter : provider->font_converter).Convert(color);
-			std::copy(std::begin(color), std::end(color), rgb);
-		}, this);
+	if (!compositor || new_colors.signs_in_hdr != colors.signs_in_hdr)
+		compositor.reset(ass_compositor_new(renderer(), new_colors.signs_in_hdr ? ASS_PIXFMT_RGBA16 : ASS_PIXFMT_BGRA8));
+	if (!compositor) throw agi::InternalError("Failed to create a compositor");
+	colors = new_colors;
+
+	int const srgb = agi::hdr::TRANSFER_SRGB;
+	int primaries = colors.video_primaries, transfer = srgb;
+	if (colors.signs_in_hdr) {
+		if (!agi::hdr::IsKnownPrimaries(primaries))
+			primaries = 9;
+		transfer = colors.video_transfer;
 	}
+	// HDR video already is sRGB after tone mapping
+	else if (colors.is_hdr_video || !agi::hdr::IsKnownPrimaries(primaries))
+		primaries = 1;
 
-	std::unique_ptr<const ASS_Frame, decltype(&ass_frame_unref)> result(ass_compositor_render(compositor.get(), ass_track, time, nullptr), ass_frame_unref);
+	font_converter = {1, srgb, primaries, transfer, colors.white};
+	if (!colors.is_hdr_video && IsHDRScript(ass_track))
+		// Signs are converted to sRGB first
+		script_converter = font_converter;
+	else if (colors.is_hdr_video || colors.match == ASS_COLOR_MATCH_GENERIC)
+		script_converter = {colors.script_primaries, colors.script_transfer, primaries, transfer, colors.white};
+	else
+		// Colors for SDR are supposed to match SDR video, whatever the script declares
+		script_converter = {};
+
+	void (*convert)(float *, ASS_ColorSource, ASS_RegionRole, void *) = nullptr;
+	if (script_converter || font_converter || IsHDRScript(ass_track)) {
+		convert = [](float *rgb, ASS_ColorSource source, ASS_RegionRole role, void *data) {
+			static_cast<const LibassSubtitlesProvider *>(data)->ConvertColor(rgb, source, role);
+		};
+	}
+	ass_compositor_set_color_func(compositor.get(), convert, this);
+}
+
+void LibassSubtitlesProvider::ConvertColor(float rgb[3], ASS_ColorSource source, ASS_RegionRole role) const {
+	bool const is_sign = role == ASS_ROLE_TYPESETTING;
+	// Dialogue always is sRGB, and drawn after tone mapping
+	if (colors.signs_in_hdr && !is_sign) return;
+
+	float color[] = {rgb[0], rgb[1], rgb[2]};
+	if (source == ASS_COLOR_FONT)
+		font_converter.Convert(color);
+	else {
+		// Does nothing for scripts for SDR
+		if (!colors.signs_in_hdr && is_sign)
+			ass_track_color_to_sdr(ass_track, color);
+		script_converter.Convert(color);
+	}
+	std::copy(std::begin(color), std::end(color), rgb);
+}
+
+void LibassSubtitlesProvider::DrawOnHDR(VideoFrame &frame, const ASS_Region *region) {
 	std::vector<agi::hdr::Region> regions;
-	if (result) {
-		for (auto region = result->regions; region; region = region->next)
-			regions.push_back({region->bitmap, region->stride, region->dst_x, region->dst_y, region->w, region->h, region->role == ASS_ROLE_DIALOGUE});
-	}
+	for (; region; region = region->next)
+		regions.push_back({region->bitmap, region->stride, region->dst_x, region->dst_y, region->w, region->h, region->role == ASS_ROLE_DIALOGUE});
 
 	dialogue_layer.DrawSigns(regions, frame.hdr.data(), frame.width, frame.height, *agi::hdr::GetToneMapper(frame.color));
 	ToneMap(frame);
@@ -280,57 +308,24 @@ void LibassSubtitlesProvider::DrawSubtitles(VideoFrame &frame,double time) {
 	// Note: this relies on Aegisub always rendering at video storage res
 	ass_set_storage_size(renderer(), frame.width, frame.height);
 
+	bool const is_hdr_video = !frame.hdr.empty();
+	SetColors({
+		is_hdr_video && IsHDRScript(ass_track), is_hdr_video,
+		frame.color.primaries, frame.color.transfer,
+		GetScriptPrimaries(ass_track), GetScriptTransfer(ass_track), ass_track->ColorMatch,
+		ass_track->ReferenceWhite > 0 ? std::max(ass_track->ReferenceWhite, 1.) : 203, ass_track->PeakLuminance
+	});
+
 	// Add 1e-6 to guard against floating point imprecision errors on int -> float -> *1000 -> int round trips
 	long long const milliseconds = floor(time * 1000 + 1e-6);
+	std::unique_ptr<const ASS_Frame, decltype(&ass_frame_unref)> result(ass_compositor_render(compositor.get(), ass_track, milliseconds, nullptr), ass_frame_unref);
+	auto const regions = result ? result->regions : nullptr;
 
-	bool const is_hdr_video = !frame.hdr.empty(), is_hdr_script = IsHDRScript(ass_track);
-	// The renderer is used for all scripts, so this has to be reset for others
-	ass_set_hdr_to_sdr(renderer(), is_hdr_script && !is_hdr_video);
-	if (is_hdr_video && is_hdr_script) {
-		DrawOnHDR(frame, milliseconds);
-		return;
-	}
-	ToneMap(frame);
-	auto const converter = GetConverterForSDR(ass_track, frame, is_hdr_video);
-
-	ASS_Image* img = ass_render_frame(renderer(), ass_track, milliseconds, nullptr);
-
-	// libass actually returns several alpha-masked monochrome images.
-	// Here, we loop through their linked list, get the colour of the current, and blend into the frame.
-	// This is repeated for all of them.
-
-	using namespace boost::gil;
-	auto dst = interleaved_view(frame.width, frame.height, (bgra8_pixel_t*)frame.data.data(), frame.pitch);
-	if (frame.flipped)
-		dst = flipped_up_down_view(dst);
-
-	for (; img; img = img->next) {
-		unsigned int opacity = 255 - ((unsigned int)_a(img->color));
-		unsigned int r = (unsigned int)_r(img->color);
-		unsigned int g = (unsigned int)_g(img->color);
-		unsigned int b = (unsigned int)_b(img->color);
-		if (converter) {
-			float color[] = {r / 255.f, g / 255.f, b / 255.f};
-			converter.Convert(color);
-			r = std::lround(color[0] * 255);
-			g = std::lround(color[1] * 255);
-			b = std::lround(color[2] * 255);
-		}
-
-		auto srcview = interleaved_view(img->w, img->h, (gray8_pixel_t*)img->bitmap, img->stride);
-		auto dstview = subimage_view(dst, img->dst_x, img->dst_y, img->w, img->h);
-
-		transform_pixels(dstview, srcview, dstview, [=](const bgra8_pixel_t frame, const gray8_pixel_t src) -> bgra8_pixel_t {
-			unsigned int k = ((unsigned)src) * opacity / 255;
-			unsigned int ck = 255 - k;
-
-			bgra8_pixel_t ret;
-			ret[0] = (k * b + ck * frame[0]) / 255;
-			ret[1] = (k * g + ck * frame[1]) / 255;
-			ret[2] = (k * r + ck * frame[2]) / 255;
-			ret[3] = 0;
-			return ret;
-		});
+	if (colors.signs_in_hdr)
+		DrawOnHDR(frame, regions);
+	else {
+		ToneMap(frame);
+		Blend(frame, regions);
 	}
 }
 }
