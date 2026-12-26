@@ -26,6 +26,7 @@
 #include "project.h"
 #include "include/aegisub/context.h"
 
+#include <libaegisub/ass/color_header.h>
 #include <libaegisub/split.h>
 
 #include <algorithm>
@@ -140,17 +141,9 @@ void AssFile::SetScriptInfo(std::string_view key, std::string_view value) {
 }
 
 bool AssFile::HasMatrixColors() const {
-	auto has_value = [&](std::string_view key, std::initializer_list<std::string_view> values) {
-		bool found = false;
-		// The last header wins
-		for (auto const& line : Info) {
-			if (line.Key() == key)
-				found = std::any_of(values.begin(), values.end(),
-					[value = agi::Trim(line.Value())](std::string_view v) { return boost::iequals(value, v); });
-		}
-		return found;
-	};
-	return !has_value("Transfer Function", {"PQ", "HLG"}) && !has_value("Color Match", {"Generic"});
+	using agi::ass::ColorHeader;
+	return !agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(Info, ColorHeader::Transfer))
+		&& !boost::iequals(agi::ass::GetColorHeader(Info, ColorHeader::Match), "Generic");
 }
 
 agi::ycbcr::Header AssFile::GetYCbCrMatrix() const {

@@ -23,6 +23,7 @@ tests_src = [
     'tests/character_count.cpp',
     'tests/charset.cpp',
     'tests/color.cpp',
+    'tests/color_header.cpp',
     'tests/dialogue_lexer.cpp',
     'tests/format.cpp',
     'tests/fs.cpp',
