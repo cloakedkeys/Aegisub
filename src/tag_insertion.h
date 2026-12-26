@@ -52,6 +52,10 @@ struct parsed_line {
 	parsed_line(AssDialogue *line) : line(line), blocks(line->ParseTags()) { }
 	parsed_line(parsed_line&& r) = default;
 
+	/// Get the name of the style used at a block, which \r can change
+	std::string get_style(int blockn) const;
+
+	/// Find the last tag which still has an effect at a block, i.e. after any \r
 	const AssOverrideTag *find_tag(int blockn, std::string const& tag_name, std::string const& alt) const;
 
 	template<typename T>
@@ -64,8 +68,7 @@ struct parsed_line {
 
 	/// Get the color set by a tag at a block, or nothing if it's the one of the style
 	/// @param channel 1 to 4, as in \1c to \4c
-	/// @param[in,out] style Name of the style, which is changed if there is a tag like \rSign
-	std::optional<tag_color> get_color(int blockn, int channel, std::string &style) const;
+	std::optional<tag_color> get_color(int blockn, int channel) const;
 
 	int block_at_pos(int pos) const;
 

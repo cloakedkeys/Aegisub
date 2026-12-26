@@ -93,38 +93,45 @@ void set_tag_at_start(AssDialogue &line, std::string const& tag, std::string con
 	}
 }
 
+std::string parsed_line::get_style(int blockn) const {
+	for (auto ovr : blocks | sliced(0, blockn + 1) | reversed | agi::of_type<AssDialogueBlockOverride>()) {
+		for (auto const& tag : ovr->Tags | reversed) {
+			if (tag.Name == "\\r")
+				return tag.Params[0].Get<std::string>(line->Style);
+		}
+	}
+	return line->Style;
+}
+
 const AssOverrideTag *parsed_line::find_tag(int blockn, std::string const& tag_name, std::string const& alt) const {
 	for (auto ovr : blocks | sliced(0, blockn + 1) | reversed | agi::of_type<AssDialogueBlockOverride>()) {
 		for (auto const& tag : ovr->Tags | reversed) {
 			if (tag.Name == tag_name || tag.Name == alt)
 				return &tag;
+			if (tag.Name == "\\r")
+				return nullptr;
 		}
 	}
 	return nullptr;
 }
 
-std::optional<tag_color> parsed_line::get_color(int blockn, int channel, std::string &style) const {
+std::optional<tag_color> parsed_line::get_color(int blockn, int channel) const {
 	std::string const tag = "\\" + std::to_string(channel) + "c";
 	std::string const tag16 = "\\" + std::to_string(channel) + "hc";
-	bool is_reset = false;
 
 	for (auto ovr : blocks | sliced(0, blockn + 1) | reversed | agi::of_type<AssDialogueBlockOverride>()) {
 		for (auto const& t : ovr->Tags | reversed) {
-			if (t.Name == "\\r") {
-				if (!t.Params[0].omitted) style = t.Params[0].Get<std::string>();
-				return std::nullopt;
-			}
+			if (t.Name == "\\r") return std::nullopt;
 
 			bool const is_color16 = t.Name == tag16;
-			if (is_reset || !(is_color16 || t.Name == tag || (channel == 1 && t.Name == "\\c"))) continue;
+			if (!is_color16 && t.Name != tag && !(channel == 1 && t.Name == "\\c")) continue;
 
-			// Without a value it resets the color to the style, but an earlier \r can change that one
-			if (t.Params[0].omitted)
-				is_reset = true;
-			else if (!is_color16)
+			// Without a value it resets the color to the one of the style
+			if (t.Params[0].omitted) return std::nullopt;
+			if (!is_color16)
 				return tag_color{t.Params[0].Get<agi::Color>(), false};
 			// Invalid ones are ignored
-			else if (auto color = agi::Color16::Parse(t.Params[0].Get<std::string>()))
+			if (auto color = agi::Color16::Parse(t.Params[0].Get<std::string>()))
 				return tag_color{color->ToColor(), true};
 		}
 	}
@@ -201,9 +208,9 @@ int parsed_line::set_tag(std::string const& tag, std::string const& value, int n
 
 	std::string alt;
 	if (tag == "\\c") alt = "\\1c";
-	// Remove old of same
+	// Remove old of same. Those before \r have no effect.
 	bool found = false;
-	for (size_t i = 0; i < ovr->Tags.size(); i++) {
+	for (size_t i = ovr->AfterReset() - ovr->Tags.begin(); i < ovr->Tags.size(); i++) {
 		std::string const& name = ovr->Tags[i].Name;
 		if (tag == name || alt == name) {
 			shift -= ((std::string)ovr->Tags[i]).size();
