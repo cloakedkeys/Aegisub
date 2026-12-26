@@ -83,10 +83,8 @@ class PeakFinder {
 	void AddStyle(std::vector<AssInfo> const& info, AssStyle const& style) {
 		Style result;
 		std::array const colors{style.primary, style.secondary, style.outline, style.shadow};
-		std::array const properties{StyleProperty::PrimaryColour16, StyleProperty::SecondaryColour16,
-			StyleProperty::OutlineColour16, StyleProperty::BackColour16};
 		for (size_t i = 0; i < colors.size(); ++i) {
-			auto const color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(info, properties[i], style.name));
+			auto const color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(info, agi::ass::color_properties[i], style.name));
 			result.luminance[i] = GetLuminance(color16.value_or(agi::Color16(colors[i])));
 			result.alpha[i] = colors[i].a;
 		}

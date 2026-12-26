@@ -46,6 +46,14 @@ namespace agi::ass {
 		StyleProperty::BackColour16
 	};
 
+	/// Colors with 16 bits, in the same order as \1c to \4c
+	inline constexpr std::array color_properties{
+		StyleProperty::PrimaryColour16,
+		StyleProperty::SecondaryColour16,
+		StyleProperty::OutlineColour16,
+		StyleProperty::BackColour16
+	};
+
 	/// Key of the header, e.g. "Style Role"
 	std::string_view GetStyleHeaderKey(StyleProperty property);
 
