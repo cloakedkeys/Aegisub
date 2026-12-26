@@ -150,7 +150,9 @@ libass_dep = dependency('libass', version: '>=0.9.7',
                         default_options: [
                             'test=disabled',
                             'compare=disabled',
-                            'freetype2:png=disabled',
+                            # Many emoji fonts consist of PNG images, e.g. the one of macOS
+                            'freetype2:png=enabled',
+                            'libpng:tests=false',
                             'harfbuzz:png=disabled',
                         ])
 if libass_dep.type_name() != 'internal' and not cc.has_function('ass_track_get_event_role', dependencies: libass_dep)
@@ -220,8 +222,8 @@ if not use_bundled_wx
 else
     wx_libpng = 'sys'
     if libass_dep.type_name() == 'internal'
-        # The bundled text stack has PNG support disabled, so wx can own the
-        # only libpng copy without bridging another Meson dependency to CMake.
+        # Avoid bridging another Meson dependency to CMake. All symbols of wx's
+        # own copy start with wx_, so it can't conflict with the one of FreeType.
         wx_libpng = 'builtin'
     endif
 
