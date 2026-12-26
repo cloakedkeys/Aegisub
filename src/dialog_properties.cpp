@@ -380,7 +380,7 @@ std::string DialogProperties::GetColorValue(ColorHeader header) const {
 
 bool DialogProperties::CheckColors() {
 	for (auto header : {ColorHeader::ReferenceWhite, ColorHeader::PeakLuminance}) {
-		auto const value = agi::ass::TrimHeader(GetColorValue(header));
+		std::string const value(agi::ass::TrimHeader(GetColorValue(header)));
 		if (value.empty() || agi::ass::IsValidColorHeader(header, value) || value == agi::ass::GetColorHeader(c->ass->Info, header))
 			continue;
 		auto control = header == ColorHeader::ReferenceWhite ? ReferenceWhite : PeakLuminance;
