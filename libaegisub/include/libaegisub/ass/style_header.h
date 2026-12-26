@@ -17,6 +17,7 @@
 #pragma once
 
 #include <libaegisub/ass/color_header.h>
+#include <libaegisub/color.h>
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,14 @@ namespace agi::ass {
 	inline constexpr std::array style_properties{
 		StyleProperty::Role,
 		StyleProperty::Group,
+		StyleProperty::PrimaryColour16,
+		StyleProperty::SecondaryColour16,
+		StyleProperty::OutlineColour16,
+		StyleProperty::BackColour16
+	};
+
+	/// Colors with 16 bits, in the same order as \1c to \4c
+	inline constexpr std::array color_properties{
 		StyleProperty::PrimaryColour16,
 		StyleProperty::SecondaryColour16,
 		StyleProperty::OutlineColour16,
@@ -166,6 +175,30 @@ namespace agi::ass {
 		header.Add(style);
 		info.emplace(last == info.end() ? last : last + 1, key, header.Text());
 		return true;
+	}
+
+	/// Is there any header for a color with 16 bits?
+	template<typename List>
+	bool HasColor16(List const& info) {
+		return std::any_of(info.begin(), info.end(), [](auto const& line) {
+			return std::any_of(color_properties.begin(), color_properties.end(),
+				[&](StyleProperty property) { return line.Key() == GetStyleHeaderKey(property); });
+		});
+	}
+
+	/// Remove a color with 16 bits if only the one with 8 bits was changed, as
+	/// renderers would still use the old one. The transparency isn't part of it.
+	/// @param old_info Headers before the change. If the color with 16 bits was another
+	///                 one or missing, it was set on purpose and always stays.
+	template<typename SourceList, typename List>
+	bool RemoveOutdatedColor16(SourceList const& old_info, List &info, StyleProperty property, std::string_view style, Color old_color, Color new_color) {
+		if (Color16(old_color) == Color16(new_color)) return false;
+		auto const color16 = Color16::Parse(GetStyleProperty(info, property, style));
+		if (!color16 || color16 != Color16::Parse(GetStyleProperty(old_info, property, style))) return false;
+		// It isn't outdated if it fits, either rounded or without the lower 8 bits
+		Color const cut_off(color16->r >> 8, color16->g >> 8, color16->b >> 8);
+		if (Color16(new_color) == Color16(color16->ToColor()) || Color16(new_color) == Color16(cut_off)) return false;
+		return SetStyleProperty(info, property, style, "");
 	}
 
 	/// Remove a style from all headers

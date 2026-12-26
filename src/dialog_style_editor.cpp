@@ -75,13 +75,7 @@
 
 namespace {
 using agi::ass::StyleProperty;
-
-constexpr std::array color_properties{
-	StyleProperty::PrimaryColour16,
-	StyleProperty::SecondaryColour16,
-	StyleProperty::OutlineColour16,
-	StyleProperty::BackColour16
-};
+using agi::ass::color_properties;
 }
 
 /// Style rename helper that walks a file searching for a style and optionally

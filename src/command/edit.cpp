@@ -224,12 +224,6 @@ void toggle_override_tag(const agi::Context *c, bool (AssStyle::*field), const c
 
 void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int channel) {
 	std::string const alpha = "\\" + std::to_string(channel) + "a";
-	static constexpr agi::ass::StyleProperty color16_properties[] = {
-		agi::ass::StyleProperty::PrimaryColour16,
-		agi::ass::StyleProperty::SecondaryColour16,
-		agi::ass::StyleProperty::OutlineColour16,
-		agi::ass::StyleProperty::BackColour16
-	};
 	// In scripts for HDR, signs have the color space of the script, but dialogue is SDR
 	using agi::ass::ColorHeader;
 	auto const transfer = agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Transfer);
@@ -278,7 +272,7 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 			is_color16 = tag->is_color16;
 		}
 		// The style can have a color with 16 bits as well, which is used instead of the other one
-		else if (auto style_color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, color16_properties[channel - 1], style.name))) {
+		else if (auto style_color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, agi::ass::color_properties[channel - 1], style.name))) {
 			color = style_color16->ToColor(color.a);
 			color16 = *style_color16;
 			is_color16 = true;
