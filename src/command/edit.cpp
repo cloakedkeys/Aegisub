@@ -46,6 +46,7 @@
 #include "../options.h"
 #include "../project.h"
 #include "../selection_controller.h"
+#include "../signs.h"
 #include "../subs_controller.h"
 #include "../tag_insertion.h"
 #include "../text_selection_controller.h"
@@ -53,8 +54,10 @@
 #include "../video_controller.h"
 
 #include <libaegisub/address_of_adaptor.h>
+#include <libaegisub/ass/color_header.h>
 #include <libaegisub/ass/karaoke.h>
 #include <libaegisub/ass/style_header.h>
+#include <libaegisub/hdr_picker.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/split.h>
 #include <libaegisub/string.h>
@@ -69,6 +72,8 @@
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/regex.hpp>
 #include <boost/tokenizer.hpp>
+#include <optional>
+#include <set>
 
 #include <wx/clipbrd.h>
 #include <wx/fontdlg.h>
@@ -223,7 +228,17 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 		agi::ass::StyleProperty::OutlineColour16,
 		agi::ass::StyleProperty::BackColour16
 	};
+	// In scripts for HDR, signs have the color space of the script, but dialogue is SDR
+	using agi::ass::ColorHeader;
+	auto const transfer = agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Transfer);
+	std::set<const AssDialogue *> signs;
+	if (agi::ass::IsHDRTransfer(transfer)) {
+		auto const all_signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events);
+		signs.insert(all_signs.begin(), all_signs.end());
+	}
+
 	agi::Color initial_color;
+	agi::Color16 initial_color16;
 	const auto active_line = c->selectionController->GetActiveLine();
 	const int sel_start = c->textSelectionController->GetSelectionStart();
 	const int sel_end = c->textSelectionController->GetSelectionStart();
@@ -232,6 +247,8 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 	auto const& sel = c->selectionController->GetSelectedSet();
 	struct line_info {
 		agi::Color color;
+		agi::Color16 color16;
+		bool is_sign;
 		parsed_line parsed;
 		int sel_start;
 		int norm_sel_start;
@@ -250,35 +267,49 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 		AssStyle const& style = get_style(c, parsed, blockn);
 		agi::Color color = style.*field;
 		color.a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
+		agi::Color16 color16(color);
 		bool is_color16 = false;
 		if (auto tag = parsed.get_color(blockn, channel)) {
 			color = agi::Color(tag->color.r, tag->color.g, tag->color.b, color.a);
+			color16 = tag->color16;
 			is_color16 = tag->is_color16;
 		}
 		// The style can have a color with 16 bits as well, which is used instead of the other one
-		else if (auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, color16_properties[channel - 1], style.name))) {
-			color = color16->ToColor(color.a);
+		else if (auto style_color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, color16_properties[channel - 1], style.name))) {
+			color = style_color16->ToColor(color.a);
+			color16 = *style_color16;
 			is_color16 = true;
 		}
 
-		if (line == active_line)
+		if (line == active_line) {
 			initial_color = color;
+			initial_color16 = color16;
+		}
 
-		lines.push_back({color, std::move(parsed), line_start, line_norm_start, is_color16});
+		lines.push_back({color, color16, signs.contains(line), std::move(parsed), line_start, line_norm_start, is_color16});
 	}
 
 	int active_shift = 0;
 	int commit_id = -1;
-	bool ok = GetColorFromUser(c->parent, initial_color, true, [&](agi::Color new_color) {
+	// Colors are in the color space of the active line. The others can have another role.
+	bool const is_sign = signs.contains(active_line);
+	int const primaries = agi::ass::GetPrimariesCode(agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Primaries), transfer);
+	double const white = agi::ass::GetReferenceWhite(agi::ass::GetColorHeader(c->ass->Info, ColorHeader::ReferenceWhite));
+	agi::hdr::ColorConverter const to_hdr(1, agi::hdr::TRANSFER_SRGB, primaries, agi::ass::GetTransferCode(transfer), white);
+	agi::hdr::ColorConverter const to_sdr(primaries, agi::ass::GetTransferCode(transfer), 1, agi::hdr::TRANSFER_SRGB, white);
+
+	auto set_color = [&](agi::Color16 new_color, unsigned char new_alpha) {
 		for (auto& line : lines) {
+			auto const color16 = line.is_sign == is_sign ? new_color : agi::hdr::ConvertColor(line.is_sign ? to_hdr : to_sdr, new_color);
+			auto const color = color16.ToColor(new_alpha);
 			// Don't round a color with 16 bits if only the transparency was changed
-			line.keep_color16 = line.keep_color16 && agi::Color16(new_color) == agi::Color16(line.color);
+			line.keep_color16 = line.keep_color16 && (line.is_sign ? color16 == line.color16 : agi::Color16(color) == agi::Color16(line.color));
 			int shift = 0;
 			if (!line.keep_color16)
-				shift = line.parsed.set_color(channel, new_color, std::nullopt, line.norm_sel_start, line.sel_start);
-			if (new_color.a != line.color.a) {
-				shift += line.parsed.set_tag(alpha, agi::format("&H%02X&", (int)new_color.a), line.norm_sel_start, line.sel_start + shift);
-				line.color.a = new_color.a;
+				shift = line.parsed.set_color(channel, color, line.is_sign ? std::optional(color16) : std::nullopt, line.norm_sel_start, line.sel_start);
+			if (new_alpha != line.color.a) {
+				shift += line.parsed.set_tag(alpha, agi::format("&H%02X&", (int)new_alpha), line.norm_sel_start, line.sel_start + shift);
+				line.color.a = new_alpha;
 			}
 
 			if (line.parsed.line == active_line)
@@ -288,7 +319,9 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 		commit_id = c->ass->Commit(_("set color"), AssFile::COMMIT_DIAG_TEXT, commit_id, sel.size() == 1 ? *sel.begin() : nullptr);
 		if (active_shift)
 			c->textSelectionController->SetSelection(sel_start + active_shift, sel_start + active_shift);
-	});
+	};
+	bool const ok = is_sign ? GetHDRColorFromUser(c->parent, c, initial_color16, initial_color.a, set_color)
+		: GetColorFromUser(c->parent, initial_color, true, [&](agi::Color new_color) { set_color(agi::Color16(new_color), new_color.a); });
 
 	if (!ok && commit_id != -1) {
 		c->subsController->Undo();

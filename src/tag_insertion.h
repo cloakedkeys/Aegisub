@@ -41,6 +41,8 @@ struct tag_color {
 	agi::Color color;
 	/// Is it rounded from a color with 16 bits?
 	bool is_color16;
+	/// The exact color, also if the tag only has 8 bits
+	agi::Color16 color16;
 };
 
 /// A line whose tags are read and changed at a position. Functions changing
