@@ -35,6 +35,7 @@
 #pragma once
 
 #include <libaegisub/exception.h>
+#include <libaegisub/hdr.h>
 #include <libaegisub/vfr.h>
 #include <libaegisub/ycbcr.h>
 
@@ -68,6 +69,13 @@ public:
 	virtual agi::ycbcr::header_colorspace GetRealColorSpace() const { return GetColorSpace(); }
 
 	virtual bool IsHDRorWCG() const { return false; }
+
+	/// Get the color space, which may be unspecified
+	virtual agi::hdr::ColorInfo GetColorInfo() const { return {}; }
+
+	/// Is it Dolby Vision without a picture for other players, like profile 5? Its
+	/// colors can't be converted.
+	virtual bool IsDolbyVisionOnly() const { return false; }
 
 	/// @brief Use this to set any post-loading warnings, such as "being loaded with unreliable seeking"
 	virtual std::string GetWarning() const { return ""; }

@@ -134,6 +134,8 @@ public:
 	agi::ycbcr::header_colorspace GetColorSpace() const     { return source_provider->GetColorSpace(); }
 	agi::ycbcr::header_colorspace GetRealColorSpace() const { return source_provider->GetRealColorSpace(); }
 	bool IsHDRorWCG() const { return source_provider->IsHDRorWCG(); }
+	agi::hdr::ColorInfo GetColorInfo() const { return source_provider->GetColorInfo(); }
+	bool IsDolbyVisionOnly() const { return source_provider->IsDolbyVisionOnly(); }
 	std::string GetWarning() const        { return source_provider->GetWarning(); }
 	std::string GetDecoderName() const    { return source_provider->GetDecoderName(); }
 	bool ShouldSetVideoProperties() const { return source_provider->ShouldSetVideoProperties(); }

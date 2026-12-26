@@ -1,0 +1,133 @@
+// Copyright (c) 2026, cloakedkeys
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+//
+// Aegisub Project https://aegisub.org/
+
+#pragma once
+
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace agi::hdr { struct ColorInfo; }
+
+/// Headers of [Script Info] which describe the colors of a script. As in libass,
+/// their names have to match exactly, and the last one wins if there are several.
+/// Values don't depend on case.
+namespace agi::ass {
+	enum class ColorHeader {
+		Primaries,
+		Transfer,
+		Match,
+		ReferenceWhite,
+		PeakLuminance
+	};
+
+	inline constexpr std::array color_headers{
+		ColorHeader::Primaries,
+		ColorHeader::Transfer,
+		ColorHeader::Match,
+		ColorHeader::ReferenceWhite,
+		ColorHeader::PeakLuminance
+	};
+
+	/// Key of the header, e.g. "Color Primaries"
+	std::string_view GetColorHeaderKey(ColorHeader header);
+
+	/// Get all valid values, or an empty list for headers with a luminance
+	std::vector<std::string_view> GetColorHeaderValues(ColorHeader header);
+
+	/// Would libass accept this value? If not, it's the same as if the header was missing.
+	bool IsValidColorHeader(ColorHeader header, std::string_view value);
+
+	/// Are both values the same for libass?
+	bool IsSameColorHeader(ColorHeader header, std::string_view a, std::string_view b);
+
+	/// Is this a transfer function for HDR?
+	bool IsHDRTransfer(std::string_view transfer);
+
+	/// Get the numbers of ITU-T H.273 for a script, with the defaults used by players
+	int GetPrimariesCode(std::string_view primaries, std::string_view transfer);
+	int GetTransferCode(std::string_view transfer);
+
+	struct VideoHeaders {
+		/// Empty if the video doesn't specify it, or if there is no value for it
+		std::string_view primaries;
+		std::string_view transfer;
+		bool is_hdr;
+	};
+
+	/// Get the headers for a script whose colors have to match a video
+	VideoHeaders GetHeadersForVideo(hdr::ColorInfo const& color);
+
+	/// Get a value for "Peak Luminance", rounded up
+	std::string FormatPeakLuminance(double luminance);
+
+	/// Spaces and tabs around values don't matter
+	std::string_view TrimHeader(std::string_view value);
+
+	// The following functions use a list of headers like AssFile::Info
+
+	/// Get the value which is used, or an empty string if the header is missing
+	template<typename List>
+	std::string GetColorHeader(List const& info, ColorHeader header) {
+		std::string value;
+		for (auto const& line : info) {
+			if (line.Key() == GetColorHeaderKey(header))
+				value = TrimHeader(line.Value());
+		}
+		return value;
+	}
+
+	/// Set the value, or remove the header if it's empty
+	/// @return Was anything changed?
+	template<typename List>
+	bool SetColorHeader(List &info, ColorHeader header, std::string_view value) {
+		auto const key = GetColorHeaderKey(header);
+		value = TrimHeader(value);
+		if (GetColorHeader(info, header) == value) return false;
+
+		if (value.empty()) {
+			// Otherwise one of the others would be used
+			for (auto it = info.begin(); it != info.end(); ) {
+				if (it->Key() == key)
+					it = info.erase(it);
+				else
+					++it;
+			}
+			return true;
+		}
+
+		for (auto it = info.end(); it != info.begin(); ) {
+			--it;
+			if (it->Key() == key) {
+				it->SetValue(value);
+				return true;
+			}
+		}
+		info.emplace_back(key, value);
+		return true;
+	}
+
+	/// Does the script have any of these headers?
+	template<typename List>
+	bool HasColorHeaders(List const& info) {
+		for (auto header : color_headers) {
+			if (!GetColorHeader(info, header).empty()) return true;
+		}
+		return false;
+	}
+}

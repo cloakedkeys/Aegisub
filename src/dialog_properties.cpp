@@ -27,16 +27,23 @@
 //
 // Aegisub Project http://www.aegisub.org/
 
+#include "ass_dialogue.h"
 #include "ass_file.h"
+#include "ass_info.h"
+#include "ass_style.h"
 #include "async_video_provider.h"
 #include "compat.h"
+#include "format.h"
 #include "help_button.h"
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
 #include "project.h"
 #include "resolution_resampler.h"
+#include "signs.h"
 #include "validators.h"
 #include "video_controller.h"
+
+#include <libaegisub/ass/color_header.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <vector>
@@ -45,11 +52,14 @@
 #include <wx/combobox.h>
 #include <wx/dialog.h>
 #include <wx/gbsizer.h>
+#include <wx/msgdlg.h>
 #include <wx/statbox.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 
 namespace {
+using agi::ass::ColorHeader;
+
 class DialogProperties {
 	wxDialog d;
 	agi::Context *c; ///< Project this dialog is adjusting the properties of
@@ -66,6 +76,13 @@ class DialogProperties {
 	wxCheckBox *ScaleBorder; ///< If script resolution != video resolution how should borders be handled
 	wxComboBox *YCbCrMatrix;
 
+	// Colors
+	wxComboBox *Primaries;
+	wxComboBox *Transfer;
+	wxComboBox *ColorMatch;      ///< Is the script made for a specific video?
+	wxTextCtrl *ReferenceWhite;  ///< Luminance of white in SDR
+	wxTextCtrl *PeakLuminance;   ///< Luminance of the brightest sign
+
 	/// OK button handler
 	void OnOK(wxCommandEvent &event);
 	/// Set script resolution to video resolution button
@@ -74,6 +91,15 @@ class DialogProperties {
 	void OnSetLayoutResFromVideo(wxCommandEvent &event);
 	/// Set YCbCr Matrix to recommended matrix for video button
 	void OnSetYCbCrMatrixFromVideo(wxCommandEvent &event);
+	/// Set everything that is needed for signs with the colors of the video
+	void OnMatchVideo(wxCommandEvent &event);
+	/// Set peak luminance to the brightest color of all signs
+	void OnSetPeakFromSigns(wxCommandEvent &event);
+	/// Get the current value of a color header in this dialog
+	std::string GetColorValue(ColorHeader header) const;
+	/// Check the colors, and ask the user if signs would look different
+	/// @return Can everything be saved?
+	bool CheckColors();
 	/// Set a script info field
 	/// @param key Name of field
 	/// @param value New value
@@ -178,6 +204,71 @@ DialogProperties::DialogProperties(agi::Context *c)
 
 	res_box_sizer->Add(res_sizer, wxSizerFlags().Expand());
 
+	// Colors
+	auto color_box_sizer = new wxStaticBoxSizer(wxVERTICAL, &d, _("Colors"));
+	wxWindow *color_box = color_box_sizer->GetStaticBox();
+
+	auto make_combo = [&](ColorHeader header) {
+		auto const value = agi::ass::GetColorHeader(c->ass->Info, header);
+		wxArrayString choices;
+		choices.Add("");
+		int selection = value.empty() ? 0 : wxNOT_FOUND;
+		for (auto choice : agi::ass::GetColorHeaderValues(header)) {
+			if (agi::ass::IsSameColorHeader(header, value, choice)) selection = choices.size();
+			choices.Add(to_wx(choice));
+		}
+		// Keep values of other programs
+		if (selection == wxNOT_FOUND) {
+			selection = choices.size();
+			choices.Add(to_wx(value));
+		}
+		auto combo = new wxComboBox(color_box, -1, "", wxDefaultPosition, wxDefaultSize, choices, wxCB_READONLY);
+		combo->SetSelection(selection);
+		return combo;
+	};
+	auto make_text = [&](ColorHeader header, const char *default_value) {
+		auto text = new wxTextCtrl(color_box, -1, to_wx(agi::ass::GetColorHeader(c->ass->Info, header)));
+		text->SetHint(default_value);
+		return text;
+	};
+	Primaries = make_combo(ColorHeader::Primaries);
+	Transfer = make_combo(ColorHeader::Transfer);
+	ColorMatch = make_combo(ColorHeader::Match);
+	ReferenceWhite = make_text(ColorHeader::ReferenceWhite, "203");
+	PeakLuminance = make_text(ColorHeader::PeakLuminance, "1000");
+	Transfer->SetToolTip(_("PQ and HLG are for HDR. The colors of signs are HDR then, but those of dialogue aren't."));
+	ColorMatch->SetToolTip(_("Video: signs match the colors of a specific video. Generic: the script is for any video, so players convert the colors."));
+	ReferenceWhite->SetToolTip(_("Luminance of white in SDR, in cd/m\u00B2. The default is 203."));
+	PeakLuminance->SetToolTip(_("Luminance of the brightest color used by signs, in cd/m\u00B2. Players only need it to show signs for HDR on SDR video. The default is 1000."));
+
+	auto MatchVideo = new wxButton(color_box, -1, _("&Match video"));
+	MatchVideo->SetToolTip(_("Set everything for signs which have exactly the same colors as the video, including the YCbCr Matrix"));
+	MatchVideo->Enable(!!c->project->VideoProvider());
+	MatchVideo->Bind(wxEVT_BUTTON, &DialogProperties::OnMatchVideo, this);
+
+	auto PeakFromSigns = new wxButton(color_box, -1, _("From &signs"));
+	PeakFromSigns->SetToolTip(_("Set the peak luminance to the brightest color which is visible in any sign"));
+	PeakFromSigns->Bind(wxEVT_BUTTON, &DialogProperties::OnSetPeakFromSigns, this);
+	PeakFromSigns->Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent &evt) {
+		evt.Enable(agi::ass::IsHDRTransfer(GetColorValue(ColorHeader::Transfer)));
+	});
+
+	auto color_sizer = new wxFlexGridSizer(5, 5, 5);
+	color_sizer->AddGrowableCol(1, 1);
+	color_sizer->AddGrowableCol(3, 1);
+	auto add_color = [&](wxString const& label, wxWindow *control) {
+		color_sizer->Add(new wxStaticText(color_box, -1, label), wxSizerFlags().CenterVertical());
+		color_sizer->Add(control, wxSizerFlags().Expand());
+	};
+	add_color(_("Primaries:"), Primaries);
+	add_color(_("Transfer function:"), Transfer);
+	color_sizer->Add(MatchVideo, wxSizerFlags().Expand());
+	add_color(_("Reference white:"), ReferenceWhite);
+	add_color(_("Peak luminance:"), PeakLuminance);
+	color_sizer->Add(PeakFromSigns, wxSizerFlags().Expand());
+	add_color(_("Color match:"), ColorMatch);
+	color_box_sizer->Add(color_sizer, wxSizerFlags().Expand());
+
 	// Options
 	wxStaticBoxSizer *optionsSizer = new wxStaticBoxSizer(wxHORIZONTAL,&d,_("Options"));
 	wxWindow *optionsBox = optionsSizer->GetStaticBox();
@@ -205,6 +296,7 @@ DialogProperties::DialogProperties(agi::Context *c)
 	wxSizer *MainSizer = new wxBoxSizer(wxVERTICAL);
 	MainSizer->Add(TopSizer,0,wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND,5);
 	MainSizer->Add(res_box_sizer,0,wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND,5);
+	MainSizer->Add(color_box_sizer,0,wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND,5);
 	MainSizer->Add(optionsSizer,0,wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND,5);
 	MainSizer->Add(ButtonSizer,0,wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND,5);
 
@@ -220,6 +312,8 @@ void DialogProperties::AddProperty(wxWindow *parent, wxSizer *sizer, wxString co
 }
 
 void DialogProperties::OnOK(wxCommandEvent &) {
+	if (!CheckColors()) return;
+
 	int count = 0;
 	for (auto const& prop : properties)
 		count += SetInfoIfDifferent(prop.first, from_wx(prop.second->GetValue()));
@@ -231,6 +325,13 @@ void DialogProperties::OnOK(wxCommandEvent &) {
 	count += SetInfoIfDifferent("WrapStyle", std::to_string(WrapStyle->GetSelection()));
 	count += SetInfoIfDifferent("ScaledBorderAndShadow", ScaleBorder->GetValue() ? "yes" : "no");
 	count += SetInfoIfDifferent("YCbCr Matrix", from_wx(YCbCrMatrix->GetValue()));
+
+	for (auto header : agi::ass::color_headers) {
+		// Don't touch values which only look different, like "pq"
+		auto const value = GetColorValue(header);
+		if (!agi::ass::IsSameColorHeader(header, agi::ass::GetColorHeader(c->ass->Info, header), value))
+			count += agi::ass::SetColorHeader(c->ass->Info, header, value);
+	}
 
 	if (count) c->ass->Commit(_("property changes"), AssFile::COMMIT_SCRIPTINFO);
 
@@ -258,7 +359,76 @@ void DialogProperties::OnSetLayoutResFromVideo(wxCommandEvent &) {
 }
 
 void DialogProperties::OnSetYCbCrMatrixFromVideo(wxCommandEvent &) {
-	YCbCrMatrix->SetValue(to_wx(agi::ycbcr::Header(c->project->VideoProvider()->GetRealColorSpace()).to_best_practice_string()));
+	auto const provider = c->project->VideoProvider();
+	// The matrix of HDR video never matters for colors in scripts
+	if (agi::ass::GetHeadersForVideo(provider->GetColorInfo()).is_hdr)
+		YCbCrMatrix->SetValue("None");
+	else
+		YCbCrMatrix->SetValue(to_wx(agi::ycbcr::Header(provider->GetRealColorSpace()).to_best_practice_string()));
+}
+
+std::string DialogProperties::GetColorValue(ColorHeader header) const {
+	switch (header) {
+		case ColorHeader::Primaries:      return from_wx(Primaries->GetValue());
+		case ColorHeader::Transfer:       return from_wx(Transfer->GetValue());
+		case ColorHeader::Match:          return from_wx(ColorMatch->GetValue());
+		case ColorHeader::ReferenceWhite: return from_wx(ReferenceWhite->GetValue());
+		case ColorHeader::PeakLuminance:  return from_wx(PeakLuminance->GetValue());
+	}
+	return "";
+}
+
+bool DialogProperties::CheckColors() {
+	for (auto header : {ColorHeader::ReferenceWhite, ColorHeader::PeakLuminance}) {
+		std::string const value(agi::ass::TrimHeader(GetColorValue(header)));
+		if (value.empty() || agi::ass::IsValidColorHeader(header, value) || value == agi::ass::GetColorHeader(c->ass->Info, header))
+			continue;
+		auto control = header == ColorHeader::ReferenceWhite ? ReferenceWhite : PeakLuminance;
+		wxMessageBox(_("A luminance has to be a number above 0, and at most 10000. If there is none, the default is used."),
+			_("Invalid luminance"), wxICON_ERROR | wxOK | wxCENTER, &d);
+		control->SetFocus();
+		return false;
+	}
+
+	using agi::ass::GetTransferCode;
+	auto const old_transfer = agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Transfer);
+	auto const new_transfer = GetColorValue(ColorHeader::Transfer);
+	if (GetTransferCode(old_transfer) == GetTransferCode(new_transfer)
+		|| !(agi::ass::IsHDRTransfer(old_transfer) || agi::ass::IsHDRTransfer(new_transfer)))
+		return true;
+	int const signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events).size();
+	if (!signs) return true;
+
+	return wxMessageBox(fmt_plural(signs,
+		"This script has one sign. Its color won't be converted to the new transfer function, so it will look different. Change it anyway?",
+		"This script has %d signs. Their colors won't be converted to the new transfer function, so they will look different. Change it anyway?",
+		signs), _("Transfer function"), wxICON_WARNING | wxYES_NO | wxNO_DEFAULT | wxCENTER, &d) == wxYES;
+}
+
+void DialogProperties::OnMatchVideo(wxCommandEvent &evt) {
+	auto const provider = c->project->VideoProvider();
+	if (provider->IsDolbyVisionOnly()) {
+		wxMessageBox(_("This video only contains a picture for Dolby Vision (profile 5). Aegisub can't show its real colors, so signs can't match them."),
+			_("Dolby Vision video"), wxICON_WARNING | wxOK | wxCENTER, &d);
+		return;
+	}
+
+	auto const headers = agi::ass::GetHeadersForVideo(provider->GetColorInfo());
+	Primaries->SetValue(to_wx(headers.primaries));
+	Transfer->SetValue(to_wx(headers.transfer));
+	ColorMatch->SetValue("Video");
+	OnSetYCbCrMatrixFromVideo(evt);
+}
+
+void DialogProperties::OnSetPeakFromSigns(wxCommandEvent &) {
+	auto const transfer = GetColorValue(ColorHeader::Transfer);
+	auto const peak = GetPeakLuminanceOfSigns(c->ass->Info, c->ass->Styles, c->ass->Events,
+		agi::ass::GetPrimariesCode(GetColorValue(ColorHeader::Primaries), transfer), agi::ass::GetTransferCode(transfer));
+	if (peak)
+		PeakLuminance->SetValue(to_wx(agi::ass::FormatPeakLuminance(*peak)));
+	else
+		wxMessageBox(_("There are no visible signs in this script, so the peak luminance stays the same."),
+			_("Peak luminance"), wxICON_INFORMATION | wxOK | wxCENTER, &d);
 }
 }
 
