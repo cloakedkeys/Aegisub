@@ -93,7 +93,9 @@ void SubtitlesPreview::SetStyle(AssStyle const& new_style, std::vector<AssInfo> 
 }
 
 void SubtitlesPreview::SetText(std::string const& text) {
-	std::string new_text = "{\\q2}" + text;
+	// Markers only work at the start
+	size_t const markers = agi::ass::GetMarkersLength(text);
+	std::string new_text = text.substr(0, markers) + "{\\q2}" + text.substr(markers);
 	if (new_text != line->Text) {
 		line->Text = new_text;
 		UpdateBitmap();
