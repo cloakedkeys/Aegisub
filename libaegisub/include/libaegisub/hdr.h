@@ -1,0 +1,102 @@
+// Copyright (c) 2026, cloakedkeys
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+//
+// Aegisub Project https://aegisub.org/
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+/// Exact conversion of HDR video to RGB, and tone mapping for a preview in SDR.
+///
+/// Values for primaries, transfer functions and matrices are those of ITU-T
+/// H.273, which are also used by FFmpeg.
+namespace agi::hdr {
+	enum {
+		TRANSFER_PQ = 16,
+		TRANSFER_HLG = 18
+	};
+
+	struct ColorInfo {
+		int primaries = 2;
+		int transfer = 2;
+		int matrix = 2;
+		bool full_range = false;
+		/// Brightest color of the mastering display in cd/m^2, or 0 if unknown
+		double peak = 0;
+
+		bool operator==(ColorInfo const&) const = default;
+
+		/// Is it HDR, with a matrix which can be converted?
+		bool IsSupported() const;
+	};
+
+	using Matrix = std::array<std::array<double, 3>, 3>;
+
+	/// Get the matrix to convert linear RGB between primaries. White stays white,
+	/// so colors are adapted (Bradford) if the white points are different.
+	/// @return False if the primaries aren't known. BT.709 is used instead then.
+	bool GetPrimariesMatrix(int from, int to, Matrix &result);
+
+	/// A frame with 9 to 16 bits per component in planes of 16-bit integers
+	struct Planes {
+		/// Y, Cb, Cr or G, B, R (matrix 0)
+		std::array<const uint8_t *, 3> data;
+		/// Distance between lines in bytes
+		std::array<ptrdiff_t, 3> stride;
+		int width;
+		int height;
+		int depth;
+		/// Is there only one chroma sample for two pixels?
+		bool half_width;
+		bool half_height;
+		/// AVChromaLocation of FFmpeg, 0 if unknown
+		int chroma_location;
+	};
+
+	/// Convert a frame to RGB with 16 bits per component. Transfer function and
+	/// primaries stay the same.
+	/// @param[out] rgb R, G and B for each pixel, without padding
+	void ToRGB(Planes const& planes, ColorInfo const& color, std::vector<uint16_t> &rgb);
+
+	/// Converts HDR to sRGB as described in ITU-R BT.2390, with the same result as
+	/// ass_track_color_to_sdr(), but fast enough for video. 203 cd/m^2 become white.
+	class ToneMapper {
+		ColorInfo color;
+		/// Light of each component. For PQ in cd/m^2, for HLG relative to the scene.
+		std::vector<float> linear;
+		/// For HLG: factor for the luminance, by square root
+		std::vector<float> ootf;
+		/// Factor for the brightest component, by its value (PQ) or by square root (HLG)
+		std::vector<float> scale;
+		/// sRGB with 8 bits, by square root
+		std::vector<uint8_t> encode;
+		std::array<float, 3> luma;
+		std::array<std::array<float, 3>, 3> matrix;
+
+	public:
+		explicit ToneMapper(ColorInfo const& color);
+		ColorInfo const& GetColorInfo() const { return color; }
+
+		/// Convert pixels from R, G, B with 16 bits to B, G, R, 0 with 8 bits
+		void Convert(const uint16_t *rgb, uint8_t *bgr0, size_t pixels) const;
+	};
+
+	/// Call a function for parts of the range from 0 to count on several threads
+	void ParallelFor(int count, std::function<void (int start, int end)> const& func);
+}
