@@ -153,19 +153,21 @@ namespace {
 		return styles;
 	}
 
-	/// Scripts only know the colors of styles with 8 bits. If one was changed, remove the
-	/// old one with 16 bits, unless the script has updated it as well.
-	bool remove_outdated_colors(std::vector<AssInfo> &info, std::vector<const AssStyle *> const& old_styles, std::vector<const AssStyle *> const& styles)
+	/// Most scripts only know the colors of styles with 8 bits. If one was changed, remove
+	/// the old one with 16 bits, unless the script has changed it as well.
+	/// @param old_styles Can be empty if there were no colors with 16 bits
+	bool remove_outdated_colors(std::vector<AssInfo> const& old_info, std::vector<const AssStyle *> const& old_styles, AssFile &ass)
 	{
 		static constexpr std::array colors{&AssStyle::primary, &AssStyle::secondary, &AssStyle::outline, &AssStyle::shadow};
+		if (old_styles.empty()) return false;
 
 		bool removed = false;
-		for (auto style : styles) {
+		for (auto style : get_styles(ass.Styles)) {
 			auto old = std::find_if(old_styles.begin(), old_styles.end(),
 				[&](const AssStyle *other) { return agi::ass::IsSameStyle(other->name, style->name); });
 			if (old == old_styles.end()) continue;
 			for (size_t i = 0; i < colors.size(); ++i)
-				removed |= agi::ass::RemoveOutdatedColor16(info, agi::ass::color_properties[i], style->name, (*old)->*colors[i], style->*colors[i]);
+				removed |= agi::ass::RemoveOutdatedColor16(old_info, ass.Info, agi::ass::color_properties[i], style->name, (*old)->*colors[i], style->*colors[i]);
 		}
 		return removed;
 	}
@@ -746,7 +748,7 @@ namespace Automation4 {
 	{
 		// Compare with these at each undo point, as the script doesn't notice removed colors
 		auto const old_info = ass->Info;
-		auto const old_styles = get_styles(ass->Styles);
+		auto const old_styles = agi::ass::HasColor16(old_info) ? get_styles(ass->Styles) : std::vector<const AssStyle *>();
 		bool has_removed_colors = false;
 
 		/// @return Type of the commit for these changes
@@ -772,7 +774,7 @@ namespace Automation4 {
 
 			// They could also be back again, if the script restored a style
 			if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
-			has_removed_colors = remove_outdated_colors(ass->Info, old_styles, get_styles(ass->Styles));
+			has_removed_colors = remove_outdated_colors(old_info, old_styles, *ass);
 			if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
 			return type;
 		};
