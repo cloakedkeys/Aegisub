@@ -38,11 +38,15 @@
 #include "options.h"
 #include "project.h"
 #include "selection_controller.h"
+#include "subs_controller.h"
 #include "time_range.h"
 #include "async_video_provider.h"
 #include "utils.h"
 
 #include <libaegisub/ass/time.h>
+
+#include <algorithm>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <wx/log.h>
 
@@ -53,6 +57,7 @@ VideoController::VideoController(agi::Context *c)
 	context->ass->AddCommitListener(&VideoController::OnSubtitlesCommit, this),
 	context->project->AddVideoProviderListener(&VideoController::OnNewVideoProvider, this),
 	context->selectionController->AddActiveLineListener(&VideoController::OnActiveLineChanged, this),
+	context->subsController->AddFileOpenListener(&VideoController::OnFileOpen, this),
 }))
 {
 	Bind(EVT_VIDEO_ERROR, &VideoController::OnVideoError, this);
@@ -64,6 +69,30 @@ void VideoController::OnNewVideoProvider(AsyncVideoProvider *new_provider) {
 	Stop();
 	provider = new_provider;
 	color_matrix = std::nullopt;
+	if (provider && !hidden_groups.empty())
+		provider->SetHiddenGroups(hidden_groups);
+}
+
+void VideoController::OnFileOpen() {
+	if (hidden_groups.empty()) return;
+	hidden_groups.clear();
+	if (provider)
+		provider->SetHiddenGroups({});
+}
+
+bool VideoController::IsGroupVisible(std::string_view group) const {
+	return std::none_of(hidden_groups.begin(), hidden_groups.end(),
+		[&](std::string const& hidden) { return boost::iequals(hidden, group); });
+}
+
+void VideoController::SetGroupVisible(std::string const& group, bool visible) {
+	if (visible == IsGroupVisible(group)) return;
+	if (visible)
+		std::erase_if(hidden_groups, [&](std::string const& hidden) { return boost::iequals(hidden, group); });
+	else
+		hidden_groups.push_back(group);
+	if (provider)
+		provider->SetHiddenGroups(hidden_groups);
 }
 
 void VideoController::OnSubtitlesCommit(int type, const AssDialogue *changed) {

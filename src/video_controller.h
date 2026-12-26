@@ -35,6 +35,9 @@
 
 #include <chrono>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <wx/timer.h>
 
@@ -68,6 +71,9 @@ class VideoController final : public wxEvtHandler {
 	/// The video provider owned by the threaded frame source, or nullptr if no
 	/// video is open
 	AsyncVideoProvider *provider = nullptr;
+
+	/// Groups which aren't shown on the video. This is never saved.
+	std::vector<std::string> hidden_groups;
 
 	/// Last seen script color matrix
 	std::optional<agi::ycbcr::Header> color_matrix;
@@ -110,6 +116,7 @@ class VideoController final : public wxEvtHandler {
 	void OnSubtitlesCommit(int type, const AssDialogue *changed);
 	void OnNewVideoProvider(AsyncVideoProvider *provider);
 	void OnActiveLineChanged(AssDialogue *line);
+	void OnFileOpen();
 
 	void RequestFrame();
 
@@ -139,6 +146,12 @@ public:
 	double GetAspectRatioValue() const { return ar_value; }
 
 	std::pair<int, int> GetDisplayResolution() const;
+
+	/// Are lines of a group shown on the video?
+	bool IsGroupVisible(std::string_view group) const;
+	/// Show or hide all lines of a group on the video. All are shown again if
+	/// another script is opened.
+	void SetGroupVisible(std::string const& group, bool visible);
 
 	/// @brief Jump to the beginning of a frame
 	/// @param n Frame number to jump to

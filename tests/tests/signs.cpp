@@ -97,6 +97,25 @@ TEST(lagi_signs, role) {
 	EXPECT_EQ("{\\pos(1,2)}2|{ts}3|6|{ts}9|", script.Signs());
 }
 
+TEST(lagi_signs, groups) {
+	auto get = [](Script const& script) {
+		std::string result;
+		for (auto const& group : GetGroups(script.info, script.styles, script.events)) result += group + "|";
+		return result;
+	};
+	Script script;
+	EXPECT_EQ("Dialogue|Signs|", get(script));
+	script.AddStyle("Default");
+	script.AddStyle("Song");
+	script.info.emplace_back("Style Group", "Songs=Song");
+	script.AddLine("{group:Logos}Text");
+	script.AddLine("{ts}{group: My group }Text");
+	script.AddLine("{group:songs}Text");
+	script.AddLine("{group:signs}Text");
+	script.AddLine("{group:Comment}Text", "Default", true);
+	EXPECT_EQ("Dialogue|Signs|Songs|Logos|My group|", get(script));
+}
+
 TEST(lagi_signs, no_signs) {
 	Script script;
 	EXPECT_EQ("", script.Signs());

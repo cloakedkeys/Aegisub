@@ -105,6 +105,7 @@
         { "command" : "video/detach" },
         { "submenu" : "main/video/set zoom", "text" : "Set &Zoom" },
         { "submenu" : "main/video/override ar", "text" : "Override &AR" },
+        { "special" : "groups", "text" : "Visible &Groups" },
         { "command" : "video/show_overscan" },
         { "command" : "video/reset_pan" },
         {},

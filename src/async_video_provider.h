@@ -121,6 +121,9 @@ public:
 	/// purposes like copying the current subtitles to the clipboard.
 	VideoFrame GetSubtitles(double time);
 
+	/// Don't draw lines of these groups anymore
+	void SetHiddenGroups(std::vector<std::string> groups);
+
 	/// Ask the video provider to change YCbCr matrices
 	void SetColorSpace(agi::ycbcr::Header matrix);
 

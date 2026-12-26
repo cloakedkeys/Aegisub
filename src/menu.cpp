@@ -21,13 +21,21 @@
 #include "include/aegisub/context.h"
 #include "include/aegisub/hotkey.h"
 
+#include "ass_dialogue.h"
+#include "ass_file.h"
+#include "ass_info.h"
+#include "ass_style.h"
+#include "async_video_provider.h"
 #include "auto4_base.h"
 #include "command/command.h"
 #include "compat.h"
 #include "format.h"
 #include "libresrc/libresrc.h"
 #include "options.h"
+#include "project.h"
+#include "signs.h"
 #include "utils.h"
+#include "video_controller.h"
 
 #include <libaegisub/cajun/reader.h>
 #include <libaegisub/hotkey.h>
@@ -41,6 +49,7 @@
 #include <boost/range/algorithm_ext/push_back.hpp>
 #include <boost/locale/collator.hpp>
 #include <vector>
+#include <wx/control.h>
 #include <wx/frame.h>
 #include <wx/menu.h>
 #include <wx/menuitem.h>
@@ -110,6 +119,53 @@ public:
 	}
 };
 
+/// Menu to choose which groups of lines are shown on the video
+class GroupMenu final : public wxMenu {
+	/// Window ID of first menu item
+	const int id_base;
+
+	/// Window IDs for each position
+	std::vector<int> ids;
+	std::vector<std::string> groups;
+	std::vector<std::string> *cmds;
+
+public:
+	GroupMenu(int id_base, std::vector<std::string> *cmds) : id_base(id_base), cmds(cmds) { }
+
+	void Update(agi::Context *c) {
+		groups = GetGroups(c->ass->Info, c->ass->Styles, c->ass->Events);
+
+		while (GetMenuItemCount() > groups.size())
+			Delete(FindItemByPosition(GetMenuItemCount() - 1));
+		for (size_t i = GetMenuItemCount(); i < groups.size(); ++i) {
+			if (i >= ids.size()) {
+				ids.push_back(id_base + cmds->size());
+				cmds->push_back("");
+			}
+			AppendCheckItem(ids[i], "_");
+		}
+
+		for (size_t i = 0; i < groups.size(); ++i) {
+			wxString label = to_wx(groups[i]);
+			label.Replace("\t", " ");
+			auto item = FindItemByPosition(i);
+			item->SetItemLabel(wxControl::EscapeMnemonics(label));
+			item->Check(c->videoController->IsGroupVisible(groups[i]));
+			item->Enable(!!c->project->VideoProvider());
+		}
+	}
+
+	/// @return Was it one of the items of this menu?
+	bool OnClick(int id, agi::Context *c) {
+		for (size_t i = 0; i < groups.size(); ++i) {
+			if (ids[i] != id) continue;
+			c->videoController->SetGroupVisible(groups[i], !c->videoController->IsGroupVisible(groups[i]));
+			return true;
+		}
+		return false;
+	}
+};
+
 /// @class CommandManager
 /// @brief Event dispatcher to update menus on open and handle click events
 ///
@@ -128,6 +184,8 @@ class CommandManager {
 	std::vector<std::string> items;
 	/// MRU menus which need to be updated on menu open
 	std::vector<MruMenu*> mru;
+	/// Menus with groups which need to be updated on menu open
+	std::vector<GroupMenu*> group_menus;
 
 	/// Project context
 	agi::Context *context;
@@ -235,17 +293,26 @@ public:
 		parent->AppendSubMenu(mru.back(), _("&Recent"));
 	}
 
+	/// Create a menu to choose the visible groups of lines
+	void AddGroups(wxMenu *parent, wxString const& text) {
+		group_menus.push_back(new GroupMenu(id_base, &items));
+		parent->AppendSubMenu(group_menus.back(), text);
+	}
+
 	void OnMenuOpen(wxMenuEvent &) {
 		if (!context)
 			return;
 		for (auto const& item : dynamic_items) UpdateItem(item);
 		for (auto item : mru) item->Update();
+		for (auto item : group_menus) item->Update(context);
 	}
 
 	void OnMenuClick(wxCommandEvent &evt) {
 		// This also gets clicks on unrelated things such as the toolbar, so
 		// the window ID ranges really need to be unique
 		size_t id = static_cast<size_t>(evt.GetId() - id_base);
+		if (context && std::any_of(group_menus.begin(), group_menus.end(), [&](GroupMenu *menu) { return menu->OnClick(evt.GetId(), context); }))
+			return;
 		if (id < items.size() && context)
 			cmd::call(items[id], context);
 
@@ -359,6 +426,11 @@ void process_menu_item(wxMenu *parent, agi::Context *c, json::Object const& ele,
 	if (special == "window")
 		osx::make_windows_menu(parent);
 #endif
+
+	if (special == "groups" && read_entry(ele, "text", &text)) {
+		cm->AddGroups(parent, wxGetTranslation(to_wx(text), wxString(), to_wx(context)));
+		return;
+	}
 
 	if (read_entry(ele, "submenu", &submenu) && read_entry(ele, "text", &text)) {
 		wxString tl_text = wxGetTranslation(to_wx(text), wxString(), to_wx(context));
