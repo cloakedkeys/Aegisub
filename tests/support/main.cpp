@@ -21,12 +21,13 @@
 
 #include <cstdlib>
 #include <ctime>
-#include <thread>
-#include <utility>
 
 int main(int argc, char **argv) {
-	// There is no event loop, but others may wait for the main thread
-	agi::dispatch::Init([](agi::dispatch::Thunk thunk) { std::thread(std::move(thunk)).detach(); });
+	// There is no event loop, but others may wait for the main thread. Errors have
+	// to end the program, as Async() would send them to the main thread again.
+	agi::dispatch::Init([](agi::dispatch::Thunk thunk) {
+		agi::dispatch::Background().Async([thunk]() noexcept { thunk(); });
+	});
 	agi::util::InitLocale();
 
 	agi::log::log = new agi::log::LogSink;
