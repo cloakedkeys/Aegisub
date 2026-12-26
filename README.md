@@ -1,5 +1,8 @@
 # Aegisub
 
+This is an experimental fork of [Aegisub](https://github.com/TypesettingTools/Aegisub) for typesetting HDR video. It needs
+[a fork of libass](https://github.com/cloakedkeys/libass), which Meson downloads and builds on its own.
+
 For binaries and general information [see the homepage](http://aegisub.org).
 
 The bug tracker can be found at https://github.com/TypesettingTools/Aegisub/issues.
@@ -48,7 +51,7 @@ A vaguely recent version of Xcode and the corresponding command-line tools are r
 For personal usage, you can use pip and homebrew to install almost all of Aegisub's dependencies:
 
     pip3 install meson      # or brew install meson if you installed Python via brew
-    brew install cmake ninja pkg-config  libass boost zlib ffms2 fftw hunspell uchardet
+    brew install cmake ninja nasm pkg-config freetype fribidi harfbuzz libunibreak boost zlib ffms2 fftw hunspell uchardet
     export LDFLAGS="-L/usr/local/opt/icu4c/lib"
     export CPPFLAGS="-I/usr/local/opt/icu4c/include"
     export PKG_CONFIG_PATH="/usr/local/opt/icu4c/lib/pkgconfig"
@@ -91,7 +94,7 @@ pkgconfig:   pkg-config  or  pkgconf
 meson:       meson ninja-build
 gettext:     gettext intltool
 fontconfig:  libfontconfig1-dev
-libass:      libass-dev
+libass:      libfreetype-dev libfribidi-dev libharfbuzz-dev libunibreak-dev nasm
 boost:       libboost-chrono-dev libboost-locale-dev libboost-regex-dev libboost-system-dev libboost-thread-dev
 zlib:        zlib1g-dev
 WxWidgets:   wx3.2-headers libwxgtk3.2-dev
@@ -112,7 +115,7 @@ libportal:   libportal-gtk3-dev
 
 I.e. to install on Ubuntu 24.04 run this command:
 ``` bash
-sudo apt install build-essential pkg-config meson ninja-build gettext intltool libfontconfig1-dev libass-dev libboost-chrono-dev libboost-locale-dev libboost-regex-dev libboost-system-dev libboost-thread-dev zlib1g-dev wx3.2-headers libwxgtk3.2-dev icu-devtools libicu-dev libpulse-dev libasound2-dev libopenal-dev libffms2-dev libfftw3-dev libhunspell-dev libuchardet-dev libcurl4-gnutls-dev libgl1-mesa-dev libgtest-dev libgmock-dev libportal-gtk3-dev
+sudo apt install build-essential pkg-config meson ninja-build gettext intltool libfontconfig1-dev libfreetype-dev libfribidi-dev libharfbuzz-dev libunibreak-dev nasm libboost-chrono-dev libboost-locale-dev libboost-regex-dev libboost-system-dev libboost-thread-dev zlib1g-dev wx3.2-headers libwxgtk3.2-dev icu-devtools libicu-dev libpulse-dev libasound2-dev libopenal-dev libffms2-dev libfftw3-dev libhunspell-dev libuchardet-dev libcurl4-gnutls-dev libgl1-mesa-dev libgtest-dev libgmock-dev libportal-gtk3-dev
 ```
 
 #### Build Aegisub
@@ -120,7 +123,7 @@ sudo apt install build-essential pkg-config meson ninja-build gettext intltool l
 ``` bash
 meson setup build --prefix=/usr/local --buildtype=release --strip -Dsystem_luajit=false -Ddefault_library=static
 meson compile -C build
-meson install -C build --skip-subprojects luajit
+meson install -C build --skip-subprojects luajit,libass
 ```
 
 #### Packaging
@@ -138,13 +141,13 @@ If you are packaging Aegisub for a Linux distribution, here are a few things you
 The following commands are an example for how to build Aegisub with the goal of creating a distribution package:
 
 ```bash
-meson subprojects download luajit              # Or use the tarball
+meson subprojects download luajit libass       # Or use the tarball
 meson subprojects packagefiles --apply luajit
 
 meson setup builddir --wrap-mode=nodownload --prefix=/usr --buildtype=release -Dsystem_luajit=false -Ddefault_library=static -Dtests=false
 
 meson compile -C builddir
-meson install -C builddir --skip-subprojects luajit
+meson install -C builddir --skip-subprojects luajit,libass
 ```
 
 ## Developer Documenation

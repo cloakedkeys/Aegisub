@@ -1,4 +1,4 @@
 [wrap-git]
 directory = libass
-url = https://github.com/libass/libass.git
-revision = 0.17.5
+url = https://github.com/cloakedkeys/libass.git
+revision = 3dcc8bfe2d2159055e3a8336848c6d3afd3d59dd
