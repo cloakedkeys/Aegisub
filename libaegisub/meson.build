@@ -23,6 +23,7 @@ libaegisub_src = [
     'common/file_mapping.cpp',
     'common/format.cpp',
     'common/fs.cpp',
+    'common/hdr.cpp',
     'common/hotkey.cpp',
     'common/io.cpp',
     'common/json.cpp',
