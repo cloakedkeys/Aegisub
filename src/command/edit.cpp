@@ -401,7 +401,10 @@ struct edit_font final : public Command {
 		const int insertion_point = normalize_pos(active.line->Text, c->textSelectionController->GetInsertionPoint());
 
 		auto font_for_line = [&](parsed_line const& line) -> wxFont {
-			const int blockn = line.block_at_pos(insertion_point);
+			int pos = 0, norm_pos = insertion_point;
+			if (line.line != active.line)
+				move_pos_to_line(line.line->Text, pos, norm_pos);
+			const int blockn = line.block_at_pos(norm_pos);
 			const AssStyle& style = get_style(c, line, blockn);
 
 			return wxFont(
