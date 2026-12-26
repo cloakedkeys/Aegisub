@@ -21,9 +21,12 @@
 
 #include <cstdlib>
 #include <ctime>
+#include <thread>
+#include <utility>
 
 int main(int argc, char **argv) {
-	agi::dispatch::Init([](agi::dispatch::Thunk) { });
+	// There is no event loop, but others may wait for the main thread
+	agi::dispatch::Init([](agi::dispatch::Thunk thunk) { std::thread(std::move(thunk)).detach(); });
 	agi::util::InitLocale();
 
 	agi::log::log = new agi::log::LogSink;
