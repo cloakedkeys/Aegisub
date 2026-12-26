@@ -26,7 +26,6 @@
 #include <cmath>
 #include <memory>
 #include <random>
-#include <regex>
 
 using agi::Color;
 using agi::Color16;
@@ -48,15 +47,49 @@ std::string hdr16(const char *color) { return agi::hdr::ConvertColor(to_hdr, Col
 const char *const A = "&H102030&";
 const char *const B = "&HFFFFFF&";
 
+// No std::regex in these tests: with libc++ and the locale of boost, [0-9] can match two characters
+
 /// Replace A8 and A16 by the colors in HDR, and A by the one in SDR. The same for B.
-std::string fill(std::string text) {
-	for (auto [name, color] : {std::pair("A", A), {"B", B}}) {
-		std::string const key(name);
-		text = std::regex_replace(text, std::regex(key + "16"), hdr16(color));
-		text = std::regex_replace(text, std::regex(key + "8"), hdr8(color));
-		text = std::regex_replace(text, std::regex(key + "(?![0-9A-F])"), sdr(color));
+std::string fill(std::string_view text) {
+	std::string result;
+	for (size_t i = 0; i < text.size(); ++i) {
+		bool const is_value = i > 0 && (text[i - 1] == 'c' || text[i - 1] == '(');
+		auto const color = !is_value ? nullptr : text[i] == 'A' ? A : text[i] == 'B' ? B : nullptr;
+		if (!color)
+			result += text[i];
+		else if (text.substr(i + 1).starts_with("16")) {
+			result += hdr16(color);
+			i += 2;
+		}
+		else if (text.substr(i + 1).starts_with("8")) {
+			result += hdr8(color);
+			i += 1;
+		}
+		else
+			result += sdr(color);
 	}
-	return text;
+	return result;
+}
+
+/// Remove all tags like \1c&H112233& and \1hc&H111122223333&
+std::string remove_colors(std::string_view text) {
+	std::string result;
+	for (size_t start = 0; start < text.size(); ) {
+		size_t pos = start + 1;
+		if (text[start] == '\\') {
+			if (pos < text.size() && text[pos] >= '1' && text[pos] <= '4') ++pos;
+			if (text.substr(pos).starts_with("h")) ++pos;
+			if (text.substr(pos).starts_with("c&H")) {
+				size_t const end = text.find_first_not_of("0123456789ABCDEF", pos + 3);
+				if (end != text.npos && end > pos + 3 && text[end] == '&') {
+					start = end + 1;
+					continue;
+				}
+			}
+		}
+		result += text[start++];
+	}
+	return result;
 }
 
 struct Case { const char *before, *after; int converted; };
@@ -73,6 +106,11 @@ void check(Case const& test, bool is_sign) {
 	EXPECT_EQ(text, converter.ConvertTags(text, is_sign, again)) << before;
 	EXPECT_EQ(0, again.converted) << before;
 }
+}
+
+TEST(lagi_role_colors, helpers) {
+	EXPECT_EQ("{\\1c" + sdr(A) + "\\3c" + hdr8(B) + "\\3hc" + hdr16(B) + "}A8 \\1c(" + sdr(A) + ")", fill("{\\1cA\\3cB8\\3hcB16}A8 \\1c(A)"));
+	EXPECT_EQ("{\\fs20\\1c&H11\\1c&&}\\1a&H11&", remove_colors("{\\1c&H00FF00&\\fs20\\c&HFFEEDD&\\1c&H11\\1c&&\\4hc&H111122223333&}\\3c&H1&\\1a&H11&"));
 }
 
 TEST(lagi_role_colors, to_sign) {
@@ -319,7 +357,6 @@ TEST(lagi_role_colors, same_as_libass) {
 TEST(lagi_role_colors, there_and_back) {
 	std::vector<std::string> const parts{"{", "}", "\\1c&H112233&", "\\c&HFFEEDD&", "\\3c&H00FF00&", "\\4c", "\\r", "\\rSign", "\\t(0,100,", "\\t(", ")", "\\clip(1,2,3,4)",
 		"\\1a&H80&", "\\fs20", " ", "Text", "\\N", "!code(1)!", "\\1c$color", "\\k20", "\\1c(&HFF&)", "{\\\\", "&H112233&"};
-	std::regex const tag_regex("\\\\[1-4]?h?c&H[0-9A-F]+&");
 	std::mt19937 rng(2);
 	int exact = 0;
 	for (int i = 0; i < 20000; ++i) {
@@ -339,7 +376,7 @@ TEST(lagi_role_colors, there_and_back) {
 		ASSERT_EQ(simplify(text), simplify(dialogue)) << sign;
 		ASSERT_EQ(there.converted, back.converted) << text;
 		ASSERT_EQ(0, back.limited) << text;
-		ASSERT_EQ(simplify(std::regex_replace(text, tag_regex, "")), simplify(std::regex_replace(sign, tag_regex, ""))) << text;
+		ASSERT_EQ(simplify(remove_colors(text)), simplify(remove_colors(sign))) << text;
 	}
 	EXPECT_GT(exact, 15000);
 }
