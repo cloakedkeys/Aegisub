@@ -125,6 +125,8 @@ TEST(lagi_role_colors, to_sign) {
 		{"{\\1cA", "{\\1cA", 0},
 		{"{\\1cA \\fs20}Text", "{\\1cA8\\1hcA16 \\fs20}Text", 1},
 		{"{\\1c102030}{\\1c&H102030}", "{\\1cA8\\1hcA16}{\\1cA8\\1hcA16}", 2},
+		{"{\\1c&h102030&}{\\1ch102030}", "{\\1cA8\\1hcA16}{\\1cA8\\1hcA16}", 2},
+		{"{\\1c&h102030&\\1hc&h555566667777&}", "{\\1c&h102030&\\1hc&h555566667777&}", 0},
 		// Invalid ones are ignored by renderers
 		{"{\\1cA\\1hc&H12&}Text", "{\\1cA8\\1hcA16\\1hc&H12&}Text", 1},
 		// Templates
@@ -138,6 +140,7 @@ TEST(lagi_role_colors, to_dialogue) {
 	for (auto const& test : std::vector<Case>{
 		{"{\\1cA8\\1hcA16}Text", "{\\1cA}Text", 1},
 		{"{\\cA8\\1hcA16}Text", "{\\cA}Text", 1},
+		{"{\\1c&h102030&\\1hcB16}Text", "{\\1cB}Text", 1},
 		{"{\\1hcA16}Text", "{\\1cA}Text", 1},
 		{"{\\3hcA16\\4cB8\\4hcB16}Text", "{\\3cA\\4cB}Text", 2},
 		{"{\\1cA8\\fs20\\1hcA16\\b1}Text", "{\\1cA\\fs20\\b1}Text", 1},

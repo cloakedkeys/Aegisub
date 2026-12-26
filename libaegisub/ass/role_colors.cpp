@@ -54,7 +54,8 @@ struct Level {
 std::optional<Color> parse_color(std::string_view value) {
 	auto digits = agi::ass::TrimHeader(value);
 	if (digits.starts_with('&')) digits.remove_prefix(1);
-	if (digits.starts_with('H')) digits.remove_prefix(1);
+	// Like everywhere in Aegisub, h is fine as well. libass draws these as black.
+	if (digits.starts_with('H') || digits.starts_with('h')) digits.remove_prefix(1);
 	if (digits.ends_with('&')) digits.remove_suffix(1);
 	if (digits.empty() || digits.size() > 8 || digits.find_first_not_of("0123456789ABCDEFabcdef") != digits.npos) return {};
 	uint32_t bgr = 0;
