@@ -176,7 +176,7 @@ static std::vector<AssOverrideTagProto> proto;
 static void load_protos() {
 	if (!proto.empty()) return;
 
-	proto.resize(56);
+	proto.resize(60);
 	int i = 0;
 
 	// Longer tag names must appear before shorter tag names
@@ -273,6 +273,10 @@ static void load_protos() {
 	proto[++i].Set("\\2c", VariableDataType::TEXT, AssParameterClass::COLOR); // \2c&H<bbggrr>&
 	proto[++i].Set("\\3c", VariableDataType::TEXT, AssParameterClass::COLOR); // \3c&H<bbggrr>&
 	proto[++i].Set("\\4c", VariableDataType::TEXT, AssParameterClass::COLOR); // \4c&H<bbggrr>&
+	proto[++i].Set("\\1hc", VariableDataType::TEXT); // \1hc&H<bbbbggggrrrr>&
+	proto[++i].Set("\\2hc", VariableDataType::TEXT); // \2hc&H<bbbbggggrrrr>&
+	proto[++i].Set("\\3hc", VariableDataType::TEXT); // \3hc&H<bbbbggggrrrr>&
+	proto[++i].Set("\\4hc", VariableDataType::TEXT); // \4hc&H<bbbbggggrrrr>&
 	proto[++i].Set("\\1a", VariableDataType::TEXT, AssParameterClass::ALPHA); // \1a&H<aa>&
 	proto[++i].Set("\\2a", VariableDataType::TEXT, AssParameterClass::ALPHA); // \2a&H<aa>&
 	proto[++i].Set("\\3a", VariableDataType::TEXT, AssParameterClass::ALPHA); // \3a&H<aa>&
@@ -413,7 +417,10 @@ void AssDialogueBlockOverride::ParseTags() {
 /// Do both tags set the same thing, so that the last one wins?
 static bool is_same_property(std::string_view a, std::string_view b) {
 	auto canonical = [](std::string_view name) -> std::string_view {
-		if (name == "\\c") return "\\1c";
+		if (name == "\\c" || name == "\\1hc") return "\\1c";
+		if (name == "\\2hc") return "\\2c";
+		if (name == "\\3hc") return "\\3c";
+		if (name == "\\4hc") return "\\4c";
 		if (name == "\\fr") return "\\frz";
 		if (name == "\\fs+" || name == "\\fs-") return "\\fs";
 		if (name == "\\iclip") return "\\clip";

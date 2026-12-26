@@ -205,7 +205,8 @@ void toggle_override_tag(const agi::Context *c, bool (AssStyle::*field), const c
 	});
 }
 
-void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), const char *tag, const char *alt, const char *alpha) {
+void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int channel) {
+	std::string const alpha = "\\" + std::to_string(channel) + "a";
 	agi::Color initial_color;
 	const auto active_line = c->selectionController->GetActiveLine();
 	const int sel_start = c->textSelectionController->GetSelectionStart();
@@ -218,6 +219,8 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), con
 		parsed_line parsed;
 		int sel_start;
 		int norm_sel_start;
+		/// It has 16 bits and wasn't changed yet
+		bool keep_color16;
 	};
 	std::vector<line_info> lines;
 	for (auto line : sel) {
@@ -232,20 +235,25 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), con
 		int blockn = parsed.block_at_pos(line_norm_start);
 
 		int a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
-		color = parsed.get_value(blockn, color, tag, alt);
+		bool is_color16;
+		color = parsed.get_color(blockn, channel, color, &is_color16);
 		color.a = a;
 
 		if (line == active_line)
 			initial_color = color;
 
-		lines.push_back({color, std::move(parsed), line_start, line_norm_start});
+		lines.push_back({color, std::move(parsed), line_start, line_norm_start, is_color16});
 	}
 
 	int active_shift = 0;
 	int commit_id = -1;
 	bool ok = GetColorFromUser(c->parent, initial_color, true, [&](agi::Color new_color) {
 		for (auto& line : lines) {
-			int shift = line.parsed.set_tag(tag, new_color.GetAssOverrideFormatted(), line.norm_sel_start, line.sel_start);
+			// Don't round a color with 16 bits if only the transparency was changed
+			line.keep_color16 = line.keep_color16 && agi::Color16(new_color) == agi::Color16(line.color);
+			int shift = 0;
+			if (!line.keep_color16)
+				shift = line.parsed.set_color(channel, new_color, std::nullopt, line.norm_sel_start, line.sel_start);
 			if (new_color.a != line.color.a) {
 				shift += line.parsed.set_tag(alpha, agi::format("&H%02X&", (int)new_color.a), line.norm_sel_start, line.sel_start + shift);
 				line.color.a = new_color.a;
@@ -274,7 +282,7 @@ struct edit_color_primary final : public Command {
 	STR_HELP("Set the primary fill color (\\c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::primary, "\\c", "\\1c", "\\1a");
+		show_color_picker(c, &AssStyle::primary, 1);
 	}
 };
 
@@ -286,7 +294,7 @@ struct edit_color_secondary final : public Command {
 	STR_HELP("Set the secondary (karaoke) fill color (\\2c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::secondary, "\\2c", "", "\\2a");
+		show_color_picker(c, &AssStyle::secondary, 2);
 	}
 };
 
@@ -298,7 +306,7 @@ struct edit_color_outline final : public Command {
 	STR_HELP("Set the outline color (\\3c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::outline, "\\3c", "", "\\3a");
+		show_color_picker(c, &AssStyle::outline, 3);
 	}
 };
 
@@ -310,7 +318,7 @@ struct edit_color_shadow final : public Command {
 	STR_HELP("Set the shadow color (\\4c) at the cursor position")
 
 	void operator()(agi::Context *c) override {
-		show_color_picker(c, &AssStyle::shadow, "\\4c", "", "\\4a");
+		show_color_picker(c, &AssStyle::shadow, 4);
 	}
 };
 

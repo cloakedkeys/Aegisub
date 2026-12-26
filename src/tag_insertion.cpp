@@ -16,6 +16,7 @@
 
 #include "tag_insertion.h"
 
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/string.h>
 
@@ -23,7 +24,6 @@
 #include <boost/range/adaptor/sliced.hpp>
 
 #include <algorithm>
-#include <cassert>
 
 using namespace boost::adaptors;
 
@@ -72,26 +72,25 @@ void set_tag_at_start(AssDialogue &line, std::string const& tag, std::string con
 	else if (tag == "\\clip") removeTag = "\\iclip";
 	else if (tag == "\\iclip") removeTag = "\\clip";
 
-	// Get block at start
+	// Get the first block after the markers, each of which is a block as well
+	size_t const markers = agi::ass::GetMarkersLength(line.Text.get());
 	auto blocks = line.ParseTags();
-	AssDialogueBlock *block = blocks.front().get();
+	auto block = blocks.begin();
+	for (size_t length = 0; length < markers; ++block)
+		length += (*block)->GetText().size();
 
-	if (block->GetType() == AssBlockType::OVERRIDE) {
-		auto ovr = static_cast<AssDialogueBlockOverride*>(block);
+	if (block != blocks.end() && (*block)->GetType() == AssBlockType::OVERRIDE) {
+		auto ovr = static_cast<AssDialogueBlockOverride*>(block->get());
 		// Remove old of same
-		for (size_t i = 0; i < ovr->Tags.size(); i++) {
-			std::string const& name = ovr->Tags[i].Name;
-			if (tag == name || removeTag == name) {
-				ovr->Tags.erase(ovr->Tags.begin() + i);
-				i--;
-			}
-		}
+		std::erase_if(ovr->Tags, [&](AssOverrideTag const& t) { return tag == t.Name || removeTag == t.Name; });
 		ovr->AddTag(tag + value);
 
 		line.UpdateText(blocks);
 	}
-	else
-		line.Text = agi::Str("{", tag, value, "}", line.Text.get());
+	else {
+		std::string_view text = line.Text.get();
+		line.Text = agi::Str(text.substr(0, markers), "{", tag, value, "}", text.substr(markers));
+	}
 }
 
 const AssOverrideTag *parsed_line::find_tag(int blockn, std::string const& tag_name, std::string const& alt) const {
@@ -102,6 +101,28 @@ const AssOverrideTag *parsed_line::find_tag(int blockn, std::string const& tag_n
 		}
 	}
 	return nullptr;
+}
+
+agi::Color parsed_line::get_color(int blockn, int channel, agi::Color initial, bool *is_color16) const {
+	std::string const tag = "\\" + std::to_string(channel) + "c";
+	std::string const tag16 = "\\" + std::to_string(channel) + "hc";
+	if (is_color16) *is_color16 = false;
+
+	for (auto ovr : blocks | sliced(0, blockn + 1) | reversed | agi::of_type<AssDialogueBlockOverride>()) {
+		for (auto const& t : ovr->Tags | reversed) {
+			if (t.Name == tag || (channel == 1 && t.Name == "\\c"))
+				return t.Params[0].Get<agi::Color>(initial);
+			if (t.Name == tag16) {
+				// Without a value it resets the color, and invalid ones are ignored
+				if (t.Params[0].omitted) return initial;
+				if (auto color = agi::Color16::Parse(t.Params[0].Get<std::string>())) {
+					if (is_color16) *is_color16 = true;
+					return color->ToColor(initial.a);
+				}
+			}
+		}
+	}
+	return initial;
 }
 
 int parsed_line::block_at_pos(int pos) const {
@@ -130,7 +151,7 @@ int parsed_line::block_at_pos(int pos) const {
 	return n - in_block;
 }
 
-int parsed_line::set_tag(std::string const& tag, std::string const& value, int norm_pos, int orig_pos) {
+AssDialogueBlockOverride *parsed_line::find_block(std::string const& tags, int norm_pos, int orig_pos, int &shift) {
 	int blockn = block_at_pos(norm_pos);
 
 	AssDialogueBlockPlain *plain = nullptr;
@@ -153,46 +174,79 @@ int parsed_line::set_tag(std::string const& tag, std::string const& value, int n
 			break;
 		}
 	}
+	if (ovr) return ovr;
 
 	// If we didn't hit a suitable block for inserting the override just put
-	// it at the beginning of the line
-	if (blockn < 0)
-		orig_pos = 0;
+	// it at the beginning of the line, but after the markers
+	std::string_view text = line->Text.get();
+	size_t const pos = blockn < 0 ? agi::ass::GetMarkersLength(text) : orig_pos;
 
+	line->Text = agi::Str(text.substr(0, pos), "{", tags, "}", text.substr(pos));
+	blocks = line->ParseTags();
+	shift = tags.size() + 2;
+	return nullptr;
+}
+
+int parsed_line::set_tag(std::string const& tag, std::string const& value, int norm_pos, int orig_pos) {
 	std::string insert(tag + value);
 	int shift = insert.size();
-	if (plain || blockn < 0) {
-		std::string_view text = line->Text.get();
-		line->Text = agi::Str(text.substr(0, orig_pos), "{", insert, "}", text.substr(orig_pos));
-		shift += 2;
-		blocks = line->ParseTags();
-	}
-	else if (ovr) {
-		std::string alt;
-		if (tag == "\\c") alt = "\\1c";
-		// Remove old of same
-		bool found = false;
-		for (size_t i = 0; i < ovr->Tags.size(); i++) {
-			std::string const& name = ovr->Tags[i].Name;
-			if (tag == name || alt == name) {
-				shift -= ((std::string)ovr->Tags[i]).size();
-				if (found) {
-					ovr->Tags.erase(ovr->Tags.begin() + i);
-					i--;
-				}
-				else {
-					ovr->Tags[i].Params[0].Set(value);
-					found = true;
-				}
+	auto ovr = find_block(insert, norm_pos, orig_pos, shift);
+	if (!ovr) return shift;
+
+	std::string alt;
+	if (tag == "\\c") alt = "\\1c";
+	// Remove old of same
+	bool found = false;
+	for (size_t i = 0; i < ovr->Tags.size(); i++) {
+		std::string const& name = ovr->Tags[i].Name;
+		if (tag == name || alt == name) {
+			shift -= ((std::string)ovr->Tags[i]).size();
+			if (found) {
+				ovr->Tags.erase(ovr->Tags.begin() + i);
+				i--;
+			}
+			else {
+				ovr->Tags[i].Params[0].Set(value);
+				found = true;
 			}
 		}
-		if (!found)
-			ovr->AddTag(insert);
-
-		line->UpdateText(blocks);
 	}
-	else
-		assert(false);
+	if (!found)
+		ovr->AddTag(insert);
 
+	line->UpdateText(blocks);
 	return shift;
+}
+
+int parsed_line::set_color(int channel, agi::Color color, std::optional<agi::Color16> color16, int norm_pos, int orig_pos) {
+	std::string const long_name = "\\" + std::to_string(channel) + "c";
+	std::string const name16 = "\\" + std::to_string(channel) + "hc";
+	std::string const value = color.GetAssOverrideFormatted();
+
+	// The last one wins, so the one with 16 bits has to come second
+	std::string const name = channel == 1 && !color16 ? "\\c" : long_name;
+	std::string const tag16 = color16 ? name16 + color16->GetAssFormatted() : "";
+
+	int shift = 0;
+	auto ovr = find_block(name + value + tag16, norm_pos, orig_pos, shift);
+	if (!ovr) return shift;
+
+	int const old_size = line->Text.get().size();
+	auto is_color = [&](AssOverrideTag const& t) {
+		return t.Name == long_name || t.Name == name16 || (channel == 1 && t.Name == "\\c");
+	};
+	auto& tags = ovr->Tags;
+	auto old = std::find_if(tags.begin(), tags.end(), is_color);
+	if (old == tags.end()) {
+		ovr->AddTag(name + value);
+		if (color16) ovr->AddTag(tag16);
+	}
+	else {
+		*old = AssOverrideTag((old->Name == name16 ? name : old->Name) + value);
+		tags.erase(std::remove_if(old + 1, tags.end(), is_color), tags.end());
+		if (color16) tags.insert(old + 1, AssOverrideTag(tag16));
+	}
+
+	line->UpdateText(blocks);
+	return line->Text.get().size() - old_size;
 }

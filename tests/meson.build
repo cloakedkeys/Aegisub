@@ -44,6 +44,7 @@ tests_src = [
     'tests/split.cpp',
     'tests/style_header.cpp',
     'tests/syntax_highlight.cpp',
+    'tests/tag_insertion.cpp',
     'tests/thesaurus.cpp',
     'tests/time.cpp',
     'tests/type_name.cpp',
@@ -53,9 +54,17 @@ tests_src = [
     'tests/vfr.cpp',
     'tests/word_split.cpp',
     'tests/ycbcr.cpp',
+
+    # Parts of Aegisub which don't need a window
+    '../src/ass_dialogue.cpp',
+    '../src/ass_entry.cpp',
+    '../src/ass_karaoke.cpp',
+    '../src/ass_override.cpp',
+    '../src/float_to_string.cpp',
+    '../src/tag_insertion.cpp',
 ]
 
-tests_inc = include_directories('support')
+tests_inc = include_directories('support', '../src')
 
 tests_args = []
 

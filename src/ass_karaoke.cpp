@@ -19,6 +19,7 @@
 #include "ass_dialogue.h"
 
 #include <libaegisub/ass/karaoke.h>
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/format.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -35,8 +36,16 @@ std::vector<KaraokeSyllable> ParseKaraokeSyllables(const AssDialogue *line) {
 	syl.duration = 0;
 	syl.tag_type = "\\k";
 
+	size_t markers = agi::ass::GetMarkersLength(line->Text.get());
+
 	for (auto& block : line->ParseTags()) {
 		std::string text = block->GetText();
+
+		if (markers > 0) {
+			markers -= text.size();
+			syl.markers += text;
+			continue;
+		}
 
 		switch (block->GetType()) {
 		case AssBlockType::PLAIN:
@@ -66,6 +75,7 @@ std::vector<KaraokeSyllable> ParseKaraokeSyllables(const AssDialogue *line) {
 					if (syl.duration > 0 || !syl.text.empty()) {
 						syls.push_back(syl);
 						syl.text.clear();
+						syl.markers.clear();
 						syl.ovr_tags.clear();
 					}
 

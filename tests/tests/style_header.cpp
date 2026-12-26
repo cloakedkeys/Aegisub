@@ -269,6 +269,54 @@ TEST(lagi_style_header, copy) {
 	EXPECT_EQ("Style Role: Dialogue=Other\nStyle Role: Typesetting=Copy,Copy 2\nStyle OutlineColour16: &H8012A034C056&=Copy,Copy 2\n", to_string(target));
 }
 
+TEST(lagi_style_header, markers) {
+	const std::vector<std::pair<std::string, size_t>> tests{
+		{"", 0}, {"Text", 0}, {"{ts}", 4}, {"{ts}Text", 4}, {"{dialogue}Text", 10}, {"{group:Songs}Text", 13},
+		{"{ts}{group:Logos}{\\pos(1,2)}", 17}, {"{group: My group }{dialogue}{ts}{ts}", 36}, {"{group:a,b}", 11},
+		// Anything else ends them
+		{"{\\b1}{ts}", 0}, {" {ts}", 0}, {"{TS}", 0}, {"{ts }", 0}, {"{ts\\b1}", 0}, {"{ts", 0}, {"{group:Songs", 0},
+		{"{group:}{ts}", 0}, {"{group: }{ts}", 0}, {"{group:a=b}{ts}", 0}, {"{group:a\\b}", 0}, {"{ts}{comment}{dialogue}", 4},
+		{"{ts}Text{dialogue}", 4}, {"{ts}{}{dialogue}", 4},
+	};
+	for (auto const& [text, length] : tests)
+		EXPECT_EQ(length, GetMarkersLength(text)) << text;
+}
+
+/// A tag after the markers must not change role and group, and there must be no
+/// markers after them
+TEST(lagi_style_header, markers_same_as_libass) {
+	const std::vector<std::string> parts{"{ts}", "{ts}", "{dialogue}", "{dialogue}", "{group:Songs}", "{group: logos }", "{group:Other}",
+		"{group:}", "{group:a=b}", "{TS}", "{ts }", "{}", "{comment}", "{\\b1}", "Text", " ", "{"};
+	const std::vector<std::string> groups{"Songs", "Logos", "Other", "Signs", "Dialogue"};
+	ASS_Library *library = ass_library_init();
+	ass_set_message_cb(library, [](int, const char *, va_list, void *) { }, nullptr);
+
+	auto read = [&](std::string const& text) {
+		std::string script = "[Script Info]\n[V4+ Styles]\nFormat: Name\nStyle: Default\n[Events]\nFormat: Start, End, Style, Text\n"
+			"Dialogue: 0:00:00.00,0:00:01.00,Default," + text + "\n";
+		ASS_Track *track = ass_read_memory(library, script.data(), script.size(), nullptr);
+		std::string result = ass_track_get_event_role(track, 0) == ASS_ROLE_TYPESETTING ? "T" : "D";
+		for (auto const& group : groups) {
+			ass_track_set_group_hidden(track, group.c_str(), 1);
+			if (ass_track_is_event_hidden(track, 0)) result += "/" + group;
+			ass_track_set_group_hidden(track, group.c_str(), 0);
+		}
+		ass_free_track(track);
+		return result;
+	};
+
+	std::mt19937 random(2);
+	for (int i = 0; i < 3000; ++i) {
+		std::string text;
+		for (int j = random() % 5; j >= 0; --j)
+			text += parts[random() % parts.size()];
+		const size_t length = GetMarkersLength(text);
+		ASSERT_EQ(read(text + "x"), read(text.substr(0, length) + "{\\b1}" + text.substr(length) + "x")) << text;
+		ASSERT_EQ("D/Dialogue", read(text.substr(length) + "x")) << text;
+	}
+	ass_library_done(library);
+}
+
 /// Random headers have to mean the same for libass, also after changing them
 TEST(lagi_style_header, same_as_libass) {
 	const std::vector<std::string> styles{"Default", "Sign", "A=B", "sign", "Sign Small", "=", "Ünï"};

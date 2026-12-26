@@ -19,7 +19,10 @@
 #include "ass_dialogue.h"
 #include "ass_override.h"
 
+#include <libaegisub/color.h>
+
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -52,7 +55,22 @@ struct parsed_line {
 		return initial;
 	}
 
+	/// Get the color at a block
+	/// @param channel 1 to 4, as in \1c to \4c
+	/// @param[out] is_color16 Does it come from a tag with 16 bits like \1hc?
+	agi::Color get_color(int blockn, int channel, agi::Color initial, bool *is_color16 = nullptr) const;
+
 	int block_at_pos(int pos) const;
 
 	int set_tag(std::string const& tag, std::string const& value, int norm_pos, int orig_pos);
+
+	/// Set a color, without its transparency
+	/// @param color16 Same color with 16 bits. If there is none, tags like \1hc are removed.
+	int set_color(int channel, agi::Color color, std::optional<agi::Color16> color16, int norm_pos, int orig_pos);
+
+private:
+	/// Find the block to change, or insert a new one with the given tags
+	/// @param[out] shift How much longer the line is now
+	/// @return The block, or nullptr if a new one was inserted
+	AssDialogueBlockOverride *find_block(std::string const& tags, int norm_pos, int orig_pos, int &shift);
 };
