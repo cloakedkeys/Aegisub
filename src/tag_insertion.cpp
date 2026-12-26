@@ -103,26 +103,32 @@ const AssOverrideTag *parsed_line::find_tag(int blockn, std::string const& tag_n
 	return nullptr;
 }
 
-agi::Color parsed_line::get_color(int blockn, int channel, agi::Color initial, bool *is_color16) const {
+std::optional<tag_color> parsed_line::get_color(int blockn, int channel, std::string &style) const {
 	std::string const tag = "\\" + std::to_string(channel) + "c";
 	std::string const tag16 = "\\" + std::to_string(channel) + "hc";
-	if (is_color16) *is_color16 = false;
+	bool is_reset = false;
 
 	for (auto ovr : blocks | sliced(0, blockn + 1) | reversed | agi::of_type<AssDialogueBlockOverride>()) {
 		for (auto const& t : ovr->Tags | reversed) {
-			if (t.Name == tag || (channel == 1 && t.Name == "\\c"))
-				return t.Params[0].Get<agi::Color>(initial);
-			if (t.Name == tag16) {
-				// Without a value it resets the color, and invalid ones are ignored
-				if (t.Params[0].omitted) return initial;
-				if (auto color = agi::Color16::Parse(t.Params[0].Get<std::string>())) {
-					if (is_color16) *is_color16 = true;
-					return color->ToColor(initial.a);
-				}
+			if (t.Name == "\\r") {
+				if (!t.Params[0].omitted) style = t.Params[0].Get<std::string>();
+				return std::nullopt;
 			}
+
+			bool const is_color16 = t.Name == tag16;
+			if (is_reset || !(is_color16 || t.Name == tag || (channel == 1 && t.Name == "\\c"))) continue;
+
+			// Without a value it resets the color to the style, but an earlier \r can change that one
+			if (t.Params[0].omitted)
+				is_reset = true;
+			else if (!is_color16)
+				return tag_color{t.Params[0].Get<agi::Color>(), false};
+			// Invalid ones are ignored
+			else if (auto color = agi::Color16::Parse(t.Params[0].Get<std::string>()))
+				return tag_color{color->ToColor(), true};
 		}
 	}
-	return initial;
+	return std::nullopt;
 }
 
 int parsed_line::block_at_pos(int pos) const {
@@ -236,7 +242,8 @@ int parsed_line::set_color(int channel, agi::Color color, std::optional<agi::Col
 		return t.Name == long_name || t.Name == name16 || (channel == 1 && t.Name == "\\c");
 	};
 	auto& tags = ovr->Tags;
-	auto old = std::find_if(tags.begin(), tags.end(), is_color);
+	// Those before \r have no effect
+	auto old = std::find_if(ovr->AfterReset(), tags.end(), is_color);
 	if (old == tags.end()) {
 		ovr->AddTag(name + value);
 		if (color16) ovr->AddTag(tag16);

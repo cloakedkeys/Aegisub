@@ -33,6 +33,7 @@
 
 #include "../ass_dialogue.h"
 #include "../ass_file.h"
+#include "../ass_info.h"
 #include "../ass_karaoke.h"
 #include "../ass_style.h"
 #include "../compat.h"
@@ -53,6 +54,7 @@
 
 #include <libaegisub/address_of_adaptor.h>
 #include <libaegisub/ass/karaoke.h>
+#include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/string.h>
 
@@ -207,6 +209,12 @@ void toggle_override_tag(const agi::Context *c, bool (AssStyle::*field), const c
 
 void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int channel) {
 	std::string const alpha = "\\" + std::to_string(channel) + "a";
+	static constexpr agi::ass::StyleProperty color16_properties[] = {
+		agi::ass::StyleProperty::PrimaryColour16,
+		agi::ass::StyleProperty::SecondaryColour16,
+		agi::ass::StyleProperty::OutlineColour16,
+		agi::ass::StyleProperty::BackColour16
+	};
 	agi::Color initial_color;
 	const auto active_line = c->selectionController->GetActiveLine();
 	const int sel_start = c->textSelectionController->GetSelectionStart();
@@ -224,9 +232,6 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 	};
 	std::vector<line_info> lines;
 	for (auto line : sel) {
-		AssStyle const* const style = c->ass->GetStyle(line->Style);
-		agi::Color color = (style ? style->*field : AssStyle().*field);
-
 		int line_start = sel_start, line_norm_start = norm_sel_start;
 		if (line != active_line)
 			move_pos_to_line(line->Text, line_start, line_norm_start);
@@ -234,10 +239,26 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 		parsed_line parsed(line);
 		int blockn = parsed.block_at_pos(line_norm_start);
 
-		int a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
-		bool is_color16;
-		color = parsed.get_color(blockn, channel, color, &is_color16);
-		color.a = a;
+		std::string style_name = line->Style;
+		auto const tag = parsed.get_color(blockn, channel, style_name);
+		AssStyle const *style = c->ass->GetStyle(style_name);
+		if (!style) style = c->ass->GetStyle(line->Style);
+
+		agi::Color color = style ? style->*field : AssStyle().*field;
+		color.a = parsed.get_value(blockn, (int)color.a, alpha, "\\alpha");
+		bool is_color16 = false;
+		if (tag) {
+			color = agi::Color(tag->color.r, tag->color.g, tag->color.b, color.a);
+			is_color16 = tag->is_color16;
+		}
+		else if (style) {
+			// The style can have a color with 16 bits as well, which is used instead of the other one
+			auto const property = color16_properties[channel - 1];
+			if (auto color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(c->ass->Info, property, style->name))) {
+				color = color16->ToColor(color.a);
+				is_color16 = true;
+			}
+		}
 
 		if (line == active_line)
 			initial_color = color;

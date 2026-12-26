@@ -443,14 +443,16 @@ static bool is_animation_of(AssOverrideTag const& tag, std::string_view name) {
 		[&](AssOverrideTag const& t) { return is_same_property(t.Name, name); });
 }
 
+std::vector<AssOverrideTag>::iterator AssDialogueBlockOverride::AfterReset() {
+	return std::find_if(Tags.rbegin(), Tags.rend(),
+		[](AssOverrideTag const& t) { return t.Name == "\\r"; }).base();
+}
+
 void AssDialogueBlockOverride::AddTag(std::string const& tag) {
 	AssOverrideTag new_tag(tag);
 
-	// After \t() it would end the animation, so put it in front of it. \r resets
-	// everything, so nothing before it matters.
-	auto start = std::find_if(Tags.rbegin(), Tags.rend(),
-		[](AssOverrideTag const& t) { return t.Name == "\\r"; }).base();
-	auto pos = std::find_if(start, Tags.end(),
+	// After \t() it would end the animation, so put it in front of it
+	auto pos = std::find_if(AfterReset(), Tags.end(),
 		[&](AssOverrideTag const& t) { return is_animation_of(t, new_tag.Name); });
 	Tags.insert(pos, std::move(new_tag));
 }

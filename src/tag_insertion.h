@@ -36,6 +36,13 @@ void move_pos_to_line(std::string const& text, int &pos, int &norm_pos);
 /// Set a tag for the whole line
 void set_tag_at_start(AssDialogue &line, std::string const& tag, std::string const& value);
 
+/// A color without its transparency, which has separate tags
+struct tag_color {
+	agi::Color color;
+	/// Is it rounded from a color with 16 bits?
+	bool is_color16;
+};
+
 /// A line whose tags are read and changed at a position. Functions changing
 /// something return how much longer the line is now.
 struct parsed_line {
@@ -55,10 +62,10 @@ struct parsed_line {
 		return initial;
 	}
 
-	/// Get the color at a block
+	/// Get the color set by a tag at a block, or nothing if it's the one of the style
 	/// @param channel 1 to 4, as in \1c to \4c
-	/// @param[out] is_color16 Does it come from a tag with 16 bits like \1hc?
-	agi::Color get_color(int blockn, int channel, agi::Color initial, bool *is_color16 = nullptr) const;
+	/// @param[in,out] style Name of the style, which is changed if there is a tag like \rSign
+	std::optional<tag_color> get_color(int blockn, int channel, std::string &style) const;
 
 	int block_at_pos(int pos) const;
 

@@ -153,30 +153,44 @@ TEST(aegisub_tags, set_color) {
 	EXPECT_EQ("{\\c" C "\\1hc" C16 "}Text", set_color("|{\\c&HFF&}Text", 1, color16));
 }
 
+TEST(aegisub_tags, set_color_after_reset) {
+	// \r resets everything, so what counts is only after it
+	EXPECT_EQ("{\\c&H0000FF&\\r\\1c" C "}Text", set_color("|{\\c&H0000FF&\\r\\1c&H00FF00&}Text", 1));
+	EXPECT_EQ("{\\c&H0000FF&\\r\\c" C "}Text", set_color("|{\\c&H0000FF&\\r}Text", 1));
+	EXPECT_EQ("{\\c&H0000FF&\\rSign\\b1\\c" C "}Text", set_color("|{\\c&H0000FF&\\rSign\\b1}Text", 1));
+	EXPECT_EQ("{\\r\\c&H0000FF&\\r\\1c" C "\\1hc" C16 "}Text", set_color("|{\\r\\c&H0000FF&\\r\\1hc}Text", 1, color16));
+	EXPECT_EQ("{\\3hc" C16 "\\r\\3c" C "\\3hc" C16 "}Text", set_color("|{\\3hc" C16 "\\r\\3c&HFF&}Text", 3, color16));
+	EXPECT_EQ("{\\c&HFF&\\r\\c" C "\\t(\\1c&HFF00&)}Text", set_color("|{\\c&HFF&\\r\\t(\\1c&HFF00&)}Text", 1));
+}
+
 TEST(aegisub_tags, get_color) {
-	const agi::Color initial(1, 2, 3, 4), rounded(0x33, 0x22, 0x11, 4);
-	auto get = [&](std::string const& text, int channel, bool expect_color16) {
+	// Color, whether it has 16 bits, and the style
+	auto get = [&](std::string const& text, int channel = 1) {
 		AssDialogue line;
 		line.Text = text;
 		parsed_line parsed(&line);
-		bool is_color16 = !expect_color16;
-		auto color = parsed.get_color(parsed.blocks.size() - 1, channel, initial, &is_color16);
-		EXPECT_EQ(expect_color16, is_color16) << text;
-		return color;
+		std::string style = "Default";
+		auto tag = parsed.get_color(parsed.blocks.size() - 1, channel, style);
+		return (tag ? tag->color.GetHexFormatted() + (tag->is_color16 ? " 16" : " 8") : "none") + " " + style;
 	};
-	EXPECT_EQ(initial, get("Text", 1, false));
-	EXPECT_EQ(agi::Color(0xFF, 0, 0), get("{\\c&H0000FF&}Text", 1, false));
-	EXPECT_EQ(initial, get("{\\c&H0000FF&}Text", 2, false));
-	EXPECT_EQ(rounded, get("{\\c&H0000FF&\\1hc" C16 "}Text", 1, true));
-	EXPECT_EQ(rounded, get("{\\4hc" C16 "}Te{\\b1}xt", 4, true));
+	EXPECT_EQ("none Default", get("Text"));
+	EXPECT_EQ("#FF0000 8 Default", get("{\\c&H0000FF&}Text"));
+	EXPECT_EQ("none Default", get("{\\c&H0000FF&}Text", 2));
+	EXPECT_EQ("#332211 16 Default", get("{\\c&H0000FF&\\1hc" C16 "}Text"));
+	EXPECT_EQ("#332211 16 Default", get("{\\4hc" C16 "}Te{\\b1}xt", 4));
 	// The last one wins
-	EXPECT_EQ(agi::Color(0xFF, 0, 0), get("{\\1hc" C16 "\\1c&H0000FF&}Text", 1, false));
-	EXPECT_EQ(agi::Color(0xFF, 0, 0), get("{\\1hc" C16 "}Te{\\c&H0000FF&}xt", 1, false));
-	// Reset
-	EXPECT_EQ(initial, get("{\\1hc" C16 "\\c}Text", 1, false));
-	EXPECT_EQ(initial, get("{\\c&H0000FF&\\1hc}Text", 1, false));
+	EXPECT_EQ("#FF0000 8 Default", get("{\\1hc" C16 "\\1c&H0000FF&}Text"));
+	EXPECT_EQ("#FF0000 8 Default", get("{\\1hc" C16 "}Te{\\c&H0000FF&}xt"));
+	// Color of the style
+	EXPECT_EQ("none Default", get("{\\1hc" C16 "\\c}Text"));
+	EXPECT_EQ("none Default", get("{\\c&H0000FF&\\1hc}Text"));
+	EXPECT_EQ("none Default", get("{\\c&H0000FF&\\r}Text"));
+	EXPECT_EQ("none Default", get("{\\rSign\\c&H0000FF&\\r}Text"));
+	EXPECT_EQ("none Sign", get("{\\c&H0000FF&\\rSign}Text"));
+	EXPECT_EQ("none Sign", get("{\\rSign\\1hc" C16 "\\1c}Te{\\b1}xt"));
+	EXPECT_EQ("#FF0000 8 Default", get("{\\rSign\\c&H0000FF&}Text"));
 	// Ignored
-	EXPECT_EQ(agi::Color(0xFF, 0, 0), get("{\\c&H0000FF&\\1hc&HFF&}Text", 1, false));
+	EXPECT_EQ("#FF0000 8 Default", get("{\\c&H0000FF&\\1hc&HFF&}Text"));
 }
 
 TEST(aegisub_tags, unknown_text_is_kept) {
