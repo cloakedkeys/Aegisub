@@ -17,6 +17,7 @@
 #pragma once
 
 #include <libaegisub/ass/color_header.h>
+#include <libaegisub/color.h>
 
 #include <algorithm>
 #include <array>
@@ -174,6 +175,19 @@ namespace agi::ass {
 		header.Add(style);
 		info.emplace(last == info.end() ? last : last + 1, key, header.Text());
 		return true;
+	}
+
+	/// Remove a color with 16 bits if the one with 8 bits was changed without it, as
+	/// renderers would still use the old one. The transparency isn't part of it.
+	template<typename List>
+	bool RemoveOutdatedColor16(List &info, StyleProperty property, std::string_view style, Color old_color, Color new_color) {
+		if (Color16(old_color) == Color16(new_color)) return false;
+		auto const color16 = Color16::Parse(GetStyleProperty(info, property, style));
+		if (!color16) return false;
+		// It was updated as well if it fits, either rounded or without the lower 8 bits
+		Color const cut_off(color16->r >> 8, color16->g >> 8, color16->b >> 8);
+		if (Color16(new_color) == Color16(color16->ToColor()) || Color16(new_color) == Color16(cut_off)) return false;
+		return SetStyleProperty(info, property, style, "");
 	}
 
 	/// Remove a style from all headers

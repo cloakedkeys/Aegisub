@@ -185,6 +185,37 @@ TEST(lagi_style_header, set_colour) {
 	EXPECT_EQ("Style PrimaryColour16: 8012a034c056=Top,Sign\nStyle BackColour16: &H8012A034C056&=Sign\n", to_string(lines));
 }
 
+TEST(lagi_style_header, remove_outdated_color16) {
+	agi::Color const old_color(0x10, 0x20, 0x30), new_color(0x40, 0x50, 0x60);
+	auto test = [](const char *header, agi::Color old_color, agi::Color new_color) {
+		Lines lines{{"Style PrimaryColour16", header}, {"Style Role", "Typesetting=Sign"}, {"Style OutlineColour16", "&H30FF20FF10FF&=Sign"}};
+		bool const removed = RemoveOutdatedColor16(lines, Colour, "Sign", old_color, new_color);
+		bool const has_color = !GetStyleProperty(lines, Colour, "Sign").empty();
+		EXPECT_NE("", GetStyleProperty(lines, StyleProperty::OutlineColour16, "Sign"));
+		EXPECT_EQ("Typesetting", GetStyleProperty(lines, Role, "Sign"));
+		return std::string(removed ? "removed" : "same") + (has_color ? ", has a color" : "");
+	};
+
+	EXPECT_EQ("removed", test("&H30FF20FF10FF&=Sign", old_color, new_color));
+	EXPECT_EQ("same, has a color", test("&H30FF20FF10FF&=Sign", old_color, old_color));
+	// Only the transparency
+	EXPECT_EQ("same, has a color", test("&H30FF20FF10FF&=Sign", old_color, agi::Color(0x10, 0x20, 0x30, 0x80)));
+	// The one with 8 bits can be another color on purpose, for players which only know this one
+	EXPECT_EQ("same, has a color", test("&HA000A000A000&=Sign", old_color, old_color));
+	EXPECT_EQ("same, has a color", test("&HA000A000A000&=Sign", old_color, agi::Color(0x10, 0x20, 0x30, 0x80)));
+	EXPECT_EQ("removed", test("&HA000A000A000&=Sign", old_color, new_color));
+	// Already updated, with the closest color with 8 bits, or without the lower ones
+	EXPECT_EQ("same, has a color", test("&H60505040403F&=Sign", old_color, new_color));
+	EXPECT_EQ("same, has a color", test("&H60FF50FF40FF&=Sign", old_color, new_color));
+	EXPECT_EQ("same, has a color", test("&H60FF50FF40FF&=Sign", old_color, agi::Color(0x41, 0x51, 0x61)));
+	EXPECT_EQ("removed", test("&H60505040407F&=Sign", old_color, agi::Color(0x41, 0x50, 0x60)));
+	EXPECT_EQ("same", test("&H30FF20FF10FF&=Other", old_color, new_color));
+
+	Lines lines{{"Style PrimaryColour16", "&H30FF20FF10FF&=Other,Sign"}};
+	EXPECT_TRUE(RemoveOutdatedColor16(lines, Colour, "Sign", old_color, new_color));
+	EXPECT_EQ("Style PrimaryColour16: &H30FF20FF10FF&=Other\n", to_string(lines));
+}
+
 TEST(lagi_style_header, formatting_is_kept) {
 	const std::string untouched =
 		"Style Role:  Dialogue  =  Other , ,*Default \n"
