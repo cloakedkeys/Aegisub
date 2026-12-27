@@ -52,7 +52,7 @@ if [ "$(git cat-file -t $last_svn_hash 2> /dev/null)" = "commit" ]; then
 else
   git_revision=0
 fi
-git_version_str=$(git describe --tags --exact-match 2> /dev/null)
+git_version_str=$(git describe --tags --exact-match --match 'v*' 2> /dev/null)
 installer_version='0.0.0'
 resource_version='0, 0, 0'
 if test x$git_version_str != x; then
