@@ -242,8 +242,23 @@ TEST(lagi_signs, only_drawn_colors) {
 		{"{ts}{\\4c&H808080&\\shad0\\t(\\shad2)\\t(\\shad0)}Shadow for some time", gray},
 		{"{ts}{\\p1\\1c&H808080&}m 0 0 l 1 0 1 1", gray},
 		{"{\\pos(1,2)\\1c&H808080&}Sign without a marker", gray},
+		// Negative border clamps to 0; \r keeps karaoke state (matching libass)
+		{"{ts}{\\3c&H808080&\\bord-5}Negative border", 0},
+		{"{ts}{\\k10\\r}Reset keeps karaoke", 10000},
 	})
 		EXPECT_NEAR(peak, peak_of(text), 0.01) << text;
+}
+
+TEST(lagi_signs, info_sanitization_and_format) {
+	Script script;
+	script.info.emplace_back("ScriptType", "v4.00");
+	script.info.emplace_back("Title", "Line 1\n[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,{ts}Injected");
+	script.AddStyle("Default");
+	script.AddStyle("Sign");
+	script.info.emplace_back("Style Role", "Typesetting=Sign");
+	script.AddLine("Dialogue line", "Default");
+	script.AddLine("Sign line", "Sign");
+	EXPECT_EQ("Sign line|", script.Signs());
 }
 
 TEST(lagi_signs, comments) {

@@ -19,10 +19,10 @@
 #include <ass_info.h>
 #include <libaegisub/hdr.h>
 
+#include <libass_helper.h>
 #include <main.h>
 
-#include <ass/ass.h>
-
+#include <limits>
 #include <random>
 
 using namespace agi::ass;
@@ -51,13 +51,9 @@ struct LibassHeaders {
 
 LibassHeaders read(Lines const& lines) {
 	std::string const script = "[Script Info]\n" + to_string(lines) + "[V4+ Styles]\n";
-	auto library = ass_library_init();
-	ass_set_message_cb(library, [](int, const char *, va_list, void *) { }, nullptr);
-	auto track = ass_read_memory(library, const_cast<char *>(script.data()), script.size(), nullptr);
-	LibassHeaders const result{track->ColorPrimaries, track->TransferFunction, track->ColorMatch, track->ReferenceWhite, track->PeakLuminance};
-	ass_free_track(track);
-	ass_library_done(library);
-	return result;
+	auto library = test_libass::MakeSilentLibrary();
+	test_libass::TrackPtr track(ass_read_memory(library.get(), const_cast<char *>(script.data()), script.size(), nullptr));
+	return {track->ColorPrimaries, track->TransferFunction, track->ColorMatch, track->ReferenceWhite, track->PeakLuminance};
 }
 
 std::string headers_for(int primaries, int transfer) {
@@ -218,7 +214,10 @@ TEST(lagi_color_header, format_peak) {
 	EXPECT_EQ("1001", FormatPeakLuminance(1000.1));
 	EXPECT_EQ("766", FormatPeakLuminance(765.4));
 	EXPECT_EQ("10000", FormatPeakLuminance(10000.001));
-	// 0 would be invalid
+	// 0, negative, and NaN would be invalid
 	EXPECT_EQ("1", FormatPeakLuminance(0));
 	EXPECT_EQ("1", FormatPeakLuminance(0.3));
+	EXPECT_EQ("1", FormatPeakLuminance(-5));
+	EXPECT_EQ("1", FormatPeakLuminance(std::numeric_limits<double>::quiet_NaN()));
+	EXPECT_EQ("10000", FormatPeakLuminance(std::numeric_limits<double>::infinity()));
 }

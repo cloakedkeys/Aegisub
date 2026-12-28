@@ -14,12 +14,13 @@
 //
 // Aegisub Project https://aegisub.org/
 
-#include <libaegisub/hdr_picker.h>
+#include "hdr_picker.h"
 
 #include <main.h>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 
 using namespace agi::hdr;
@@ -155,6 +156,13 @@ TEST(lagi_hdr_picker, range) {
 	EXPECT_EQ(1, model.GetRange({0x8000, 0x8040, 0x7FC0}));
 	EXPECT_EQ(1, PickerModel(1, PQ).GetRange({0x8000, 0, 0}));
 	EXPECT_EQ(12, PickerModel(12, PQ).GetRange({0x8000, 0, 0}));
+	// BT.601-625 green is outside BT.709 and must report BT.601-625, not Display P3
+	EXPECT_EQ(PRIMARIES_BT601_625, PickerModel(PRIMARIES_BT601_625, PQ).GetRange({0, 0x8000, 0}));
+
+	double const nan = std::numeric_limits<double>::quiet_NaN();
+	EXPECT_EQ(to_string({0, 0, 0}), to_string(model.GetColor({nan, nan, nan})));
+	EXPECT_EQ(0, model.GetBrightness(nan));
+	EXPECT_NEAR(0, model.GetPosition(nan), 1e-6);
 }
 
 TEST(lagi_hdr_picker, convert) {

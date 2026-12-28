@@ -16,10 +16,10 @@
 
 #include <libaegisub/ass/style_header.h>
 
+#include <libass_helper.h>
 #include <main.h>
 
-#include <ass/ass.h>
-
+#include <list>
 #include <random>
 
 using namespace agi::ass;
@@ -50,20 +50,12 @@ const auto Group = StyleProperty::Group;
 const auto Colour = StyleProperty::PrimaryColour16;
 
 class LibassTrack {
-	ASS_Library *library = ass_library_init();
-	ASS_Track *track = nullptr;
+	test_libass::LibraryPtr library = test_libass::MakeSilentLibrary();
+	test_libass::TrackPtr track;
 
 public:
-	LibassTrack() { ass_set_message_cb(library, [](int, const char *, va_list, void *) { }, nullptr); }
-
-	~LibassTrack() {
-		if (track) ass_free_track(track);
-		ass_library_done(library);
-	}
-
 	/// Each style has two events, the second one with a position
 	void Read(Lines const& lines, std::vector<std::string> const& styles) {
-		if (track) ass_free_track(track);
 		std::string script = "[Script Info]\n" + to_string(lines) + "[V4+ Styles]\nFormat: Name, Fontname\n";
 		for (auto const& style : styles)
 			script += "Style: " + style + ",Arial\n";
@@ -71,19 +63,19 @@ public:
 		for (auto const& style : styles)
 			for (auto text : {"Text", "{\\pos(1,2)}Text"})
 				script += "Dialogue: 0:00:00.00,0:00:01.00," + style + "," + text + "\n";
-		track = ass_read_memory(library, script.data(), script.size(), nullptr);
+		track.reset(ass_read_memory(library.get(), script.data(), script.size(), nullptr));
 	}
 
 	/// Get the role of a style, or an empty string if it has none
 	std::string Role(size_t style) {
-		if (ass_track_get_event_role(track, style * 2) == ASS_ROLE_TYPESETTING) return "Typesetting";
-		return ass_track_get_event_role(track, style * 2 + 1) == ASS_ROLE_DIALOGUE ? "Dialogue" : "";
+		if (ass_track_get_event_role(track.get(), style * 2) == ASS_ROLE_TYPESETTING) return "Typesetting";
+		return ass_track_get_event_role(track.get(), style * 2 + 1) == ASS_ROLE_DIALOGUE ? "Dialogue" : "";
 	}
 
 	bool IsInGroup(size_t style, std::string const& group) {
-		ass_track_set_group_hidden(track, group.c_str(), 1);
-		bool hidden = ass_track_is_event_hidden(track, style * 2) && ass_track_is_event_hidden(track, style * 2 + 1);
-		ass_track_set_group_hidden(track, group.c_str(), 0);
+		ass_track_set_group_hidden(track.get(), group.c_str(), 1);
+		bool hidden = ass_track_is_event_hidden(track.get(), style * 2) && ass_track_is_event_hidden(track.get(), style * 2 + 1);
+		ass_track_set_group_hidden(track.get(), group.c_str(), 0);
 		return hidden;
 	}
 };
@@ -549,4 +541,21 @@ TEST(lagi_style_header, same_as_libass) {
 			ASSERT_NO_FATAL_FAILURE(check());
 		}
 	}
+}
+
+TEST(lagi_style_header, edge_cases) {
+	// Non-marker properties (e.g. PrimaryColour16) must be ignored by GetMarker/SetMarker
+	EXPECT_EQ("", GetMarker("{ts}Text", Colour));
+	EXPECT_EQ("{ts}Text", SetMarker("{ts}Text", Colour, "&H8012A034C056&"));
+
+	// Trailing comma + space in an existing Style header must not produce a double comma
+	Lines lines{{"Style Role", "Typesetting=Sign, "}};
+	EXPECT_TRUE(SetStyleProperty(lines, Role, "Top", "Typesetting"));
+	EXPECT_EQ("Style Role: Typesetting=Sign, Top\n", to_string(lines));
+
+	// std::list compatibility (non-random-access iterator)
+	std::list<Line> list_lines{{"Style Role", "Typesetting=Sign"}, {"Title", "Test"}};
+	EXPECT_TRUE(SetStyleProperty(list_lines, Role, "Top", "Dialogue"));
+	EXPECT_EQ("Dialogue", GetStyleProperty(list_lines, Role, "Top"));
+	EXPECT_EQ("Typesetting", GetStyleProperty(list_lines, Role, "Sign"));
 }

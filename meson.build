@@ -11,7 +11,11 @@ project('Aegisub', ['c', 'cpp'],
             'force_fallback_for=libass',
             'libass:default_library=static',
 
+            # Many emoji fonts consist of PNG images, e.g. the one of macOS
+            'freetype2:png=enabled',
+            'libpng:tests=false',
             'harfbuzz:icu=disabled',
+            'harfbuzz:png=disabled',
             'ffmpeg:libdav1d=enabled',
             # ffms2 only demuxes and decodes local files
             'ffmpeg:avdevice=disabled',
@@ -150,13 +154,12 @@ libass_dep = dependency('libass', version: '>=0.9.7',
                         default_options: [
                             'test=disabled',
                             'compare=disabled',
-                            # Many emoji fonts consist of PNG images, e.g. the one of macOS
-                            'freetype2:png=enabled',
-                            'libpng:tests=false',
-                            'harfbuzz:png=disabled',
                         ])
-if libass_dep.type_name() != 'internal' and not cc.has_function('ass_track_get_event_role', dependencies: libass_dep)
-    error('This libass is too old, or not the fork with ASS_Compositor. Add libass to --force-fallback-for to use the one from subprojects/libass.wrap.')
+if libass_dep.type_name() != 'internal' and (
+    not cc.has_function('ass_track_get_event_role', dependencies: libass_dep)
+    or not cc.has_header_symbol('ass/ass.h', 'ASS_FEATURE_COLOR_GLYPHS', dependencies: libass_dep)
+)
+    error('This libass is too old, or not the fork with ASS_Compositor and color glyphs. Add libass to --force-fallback-for to use the one from subprojects/libass.wrap.')
 endif
 deps += libass_dep
 

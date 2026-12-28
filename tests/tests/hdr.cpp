@@ -23,8 +23,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <random>
+#include <stdexcept>
 
 using namespace agi::hdr;
 
@@ -396,8 +398,7 @@ std::vector<uint8_t> draw(std::vector<Area> const& areas, std::vector<uint16_t> 
 	for (size_t i = 0; i < areas.size(); ++i)
 		regions.push_back({pixels[i].data(), (areas[i].width + 3) * 8, areas[i].x, areas[i].y, areas[i].width, areas[i].height, areas[i].is_dialogue});
 
-	// The layer is reused for all frames
-	static DialogueLayer layer;
+	DialogueLayer layer;
 	layer.DrawSigns(regions, video.data(), width, height, mapper);
 	const int stride = width * 4 + 12;
 	std::vector<uint8_t> result(stride * height, 77);
@@ -500,4 +501,57 @@ TEST(lagi_hdr, parallel_for) {
 		});
 		for (auto const& n : calls) ASSERT_EQ(1, n);
 	}
+
+	// Nested ParallelFor must not deadlock
+	std::atomic<int> nested_total{0};
+	ParallelFor(16, [&](int start, int end) {
+		for (int i = start; i < end; ++i) {
+			ParallelFor(8, [&](int s, int e) {
+				nested_total += e - s;
+			});
+		}
+	});
+	EXPECT_EQ(128, nested_total);
+
+	// Exceptions from workers must propagate cleanly
+	EXPECT_THROW(ParallelFor(64, [](int start, int end) {
+		if (start <= 10 && 10 < end)
+			throw std::runtime_error("boom");
+	}), std::runtime_error);
+}
+
+TEST(lagi_hdr, edge_cases) {
+	// Empty dimensions must not crash or allocate
+	std::vector<uint16_t> out;
+	const Planes empty_planes{{nullptr, nullptr, nullptr}, {0, 0, 0}, 0, 0, 10, true, true, 0};
+	ToRGB(empty_planes, {9, 16, 9}, out);
+	EXPECT_TRUE(out.empty());
+
+	// NaN peak in ToneMapper / GetToneMapper falls back cleanly to default peak
+	const double nan = std::numeric_limits<double>::quiet_NaN();
+	const auto default_mapper = GetToneMapper({9, 16, 9});
+	const auto nan_mapper = GetToneMapper({9, 16, 9, false, nan});
+	EXPECT_EQ(default_mapper, nan_mapper);
+	const uint16_t white[3] = {65535, 65535, 65535};
+	uint8_t bgr[4] = {};
+	nan_mapper->Convert(white, bgr, 1);
+	EXPECT_EQ(255, bgr[0]);
+	EXPECT_EQ(255, bgr[1]);
+	EXPECT_EQ(255, bgr[2]);
+
+	// Non-positive or NaN white in ColorConverter falls back to default white
+	const ColorConverter bad_white(1, SRGB, 9, PQ, 0);
+	const ColorConverter nan_white(1, SRGB, 9, PQ, nan);
+	const ColorConverter default_white(1, SRGB, 9, PQ, DEFAULT_REFERENCE_WHITE);
+	expect_near(convert(default_white, {1, 1, 1}), convert(bad_white, {1, 1, 1}));
+	expect_near(convert(default_white, {1, 1, 1}), convert(nan_white, {1, 1, 1}));
+
+	// Premultiplied sign pixel with rgb > alpha must clamp instead of wrapping uint16_t
+	const uint16_t sign_px[4] = {60000, 60000, 60000, 30000};
+	std::vector<uint16_t> video = {50000, 50000, 50000};
+	DialogueLayer layer;
+	layer.DrawSigns({{sign_px, 8, 0, 0, 1, 1, false}}, video.data(), 1, 1, *default_mapper);
+	EXPECT_EQ(65535, video[0]);
+	EXPECT_EQ(65535, video[1]);
+	EXPECT_EQ(65535, video[2]);
 }
