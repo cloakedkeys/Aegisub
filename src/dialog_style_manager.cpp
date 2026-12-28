@@ -242,13 +242,15 @@ bool add_styles(std::vector<AssInfo> &info, Func1 name_checker, Func2 style_adde
 	bool info_changed = false;
 
 	std::vector<AssInfo> pasted_info;
-	for (auto tok : agi::Split(cb, '\n'))
-		agi::ass::AddStyleHeader(pasted_info, agi::Trim(tok));
-
+	std::vector<std::string_view> style_lines;
 	for (auto tok : agi::Split(cb, '\n')) {
 		tok = agi::Trim(tok);
-		std::vector<AssInfo> ignored;
-		if (tok.empty() || agi::ass::AddStyleHeader(ignored, tok)) continue;
+		if (tok.empty()) continue;
+		if (!agi::ass::AddStyleHeader(pasted_info, tok))
+			style_lines.push_back(tok);
+	}
+
+	for (auto tok : style_lines) {
 		try {
 			AssStyle *s = new AssStyle(tok);
 			std::string const original_name = s->name;
@@ -619,7 +621,8 @@ void DialogStyleManager::PasteToStorage() {
 		[this](AssStyle *s) { Store.push_back(std::unique_ptr<AssStyle>(s)); });
 
 	UpdateStorage();
-	StorageList->SetStringSelection(to_wx(Store.back()->name));
+	if (Store.size() > 0)
+		StorageList->SetStringSelection(to_wx(Store.back()->name));
 	UpdateButtons();
 }
 

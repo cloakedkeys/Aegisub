@@ -34,6 +34,7 @@
 #include "compat.h"
 #include "dialogs.h"
 #include "format.h"
+#include "hdr_picker.h"
 #include "help_button.h"
 #include "include/aegisub/context.h"
 #include "libresrc/libresrc.h"
@@ -48,7 +49,6 @@
 #include "xdg_desktop_portal_utils.h"
 
 #include <libaegisub/ass/color_header.h>
-#include <libaegisub/hdr_picker.h>
 #include <libaegisub/log.h>
 #include <libaegisub/scoped_ptr.h>
 #include <libaegisub/split.h>
@@ -1214,17 +1214,20 @@ class EyedropperIcon final : public wxStaticBitmap {
 		}
 		if (!HasCapture()) return;
 
-		on_move(ClientToScreen(evt.GetPosition()));
-		if (!evt.LeftUp()) return;
-
-		wxPoint const distance = evt.GetPosition() - grab_point;
-		if (is_grabbed || abs(distance.x) + abs(distance.y) > 7) {
-			ReleaseMouse();
-			Reset();
-			on_release();
+		if (evt.LeftUp()) {
+			wxPoint const distance = evt.GetPosition() - grab_point;
+			if (is_grabbed || abs(distance.x) + abs(distance.y) > 7) {
+				on_move(ClientToScreen(evt.GetPosition()));
+				ReleaseMouse();
+				Reset();
+				on_release();
+			}
+			else
+				is_grabbed = true;
+			return;
 		}
-		else
-			is_grabbed = true;
+		if (is_grabbed || evt.Dragging())
+			on_move(ClientToScreen(evt.GetPosition()));
 	}
 
 	/// Some systems send the events to the dialog instead, see DialogColorPicker::OnMouse
@@ -1343,7 +1346,7 @@ class DialogHDRColorPicker final : public wxDialog {
 	/// Luminance of the brightest color of the video, or 0 if unknown
 	double video_peak = 0;
 	agi::hdr::PickerModel model;
-	std::unique_ptr<agi::hdr::ToneMapper> mapper;
+	std::shared_ptr<const agi::hdr::ToneMapper> mapper;
 
 	agi::Color16 const original;
 	/// The exact color. It's never calculated from the position if it was entered or picked.
@@ -1352,6 +1355,7 @@ class DialogHDRColorPicker final : public wxDialog {
 	unsigned char alpha;
 	/// Did the picked color exist in the color space of the script?
 	bool color_fits = true;
+	wxString color_note;
 
 	ColorPickerSpectrum *area; ///< Hue and saturation
 	ColorPickerSpectrum *brightness_slider;
@@ -1419,7 +1423,10 @@ DialogHDRColorPicker::DialogHDRColorPicker(wxWindow *parent, const agi::Context 
 : wxDialog(parent, -1, _("Select HDR Color"))
 , c(c)
 , callback(std::move(callback))
-, primaries(agi::ass::GetPrimariesCode(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Primaries), agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Transfer)))
+, primaries([&] {
+	auto const t = agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Transfer);
+	return agi::ass::GetPrimariesCode(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Primaries), t);
+}())
 , transfer(agi::ass::GetTransferCode(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::Transfer)))
 , white(agi::ass::GetReferenceWhite(agi::ass::GetColorHeader(c->ass->Info, agi::ass::ColorHeader::ReferenceWhite)))
 , model(primaries, transfer)
@@ -1433,15 +1440,16 @@ DialogHDRColorPicker::DialogHDRColorPicker(wxWindow *parent, const agi::Context 
 	info.primaries = primaries;
 	info.transfer = transfer;
 	info.peak = video_peak;
-	mapper = std::make_unique<agi::hdr::ToneMapper>(info);
+	mapper = agi::hdr::GetToneMapper(info);
 
 	auto color_sizer = new wxStaticBoxSizer(wxHORIZONTAL, this, _("Hue, saturation and brightness"));
 	wxWindow *color_box = color_sizer->GetStaticBox();
 	area = new ColorPickerSpectrum(color_box, PickerDirection::HorzVert, wxSize(256, 256));
 	brightness_slider = new ColorPickerSpectrum(color_box, PickerDirection::Vert, wxSize(slider_width, 256));
 	alpha_slider = new ColorPickerSpectrum(color_box, PickerDirection::Vert, wxSize(slider_width, 256));
-	wxString tooltip = fmt_tl("Brightness. The lines are at white of SDR (%g cd/m\u00B2)", white);
-	tooltip += video_peak > 0 ? _(", and at the brightest possible color of the video.") : wxString(".");
+	wxString const tooltip = video_peak > 0
+		? fmt_tl("Brightness. The lines are at white of SDR (%g cd/m\u00B2), and at the brightest possible color of the video.", white)
+		: fmt_tl("Brightness. The line is at white of SDR (%g cd/m\u00B2).", white);
 	brightness_slider->SetToolTip(tooltip);
 	alpha_slider->SetToolTip(_("Transparency"));
 	color_sizer->Add(area, wxSizerFlags().Border(wxALL, 3));
@@ -1573,8 +1581,12 @@ void DialogHDRColorPicker::SetColor(agi::Color16 new_color, bool fits, wxWindow 
 }
 
 void DialogHDRColorPicker::SetPosition(agi::hdr::PickerColor const& new_position, wxWindow *changed_control) {
+	auto const new_color = model.GetColor(new_position);
+	if (new_position.hue == position.hue && new_position.saturation == position.saturation
+		&& new_position.brightness == position.brightness && new_color == color && color_fits)
+		return;
 	position = new_position;
-	color = model.GetColor(position);
+	color = new_color;
 	color_fits = true;
 	UpdateControls(changed_control);
 	callback(color, alpha);
@@ -1606,17 +1618,20 @@ void DialogHDRColorPicker::UpdateControls(wxWindow *changed_control) {
 
 	color8_text->SetLabelText(to_wx(color.ToColor().GetAssOverrideFormatted()));
 	int const range = model.GetRange(color);
-	range_text->SetLabelText(range == 1 ? wxString("BT.709") : range == 12 ? wxString("P3") : range == 9 ? wxString("BT.2020") : _("Other"));
+	range_text->SetLabelText(range == agi::hdr::PRIMARIES_BT709 ? wxString("BT.709")
+		: range == agi::hdr::PRIMARIES_DISPLAY_P3 ? wxString("P3")
+		: range == agi::hdr::PRIMARIES_BT2020 ? wxString("BT.2020")
+		: _("Other"));
 
-	wxString note;
+	color_note.clear();
 	double const brightness = model.Get(color, position).brightness;
 	if (!color_fits)
-		note = _("This color doesn't exist in the color space of the script, so a similar one is used.");
+		color_note = _("This color doesn't exist in the color space of the script, so a similar one is used.");
 	else if (brightness < position.brightness * 0.99)
-		note = fmt_tl("HLG can't show this color that bright. It has %d cd/m\u00B2 instead.", std::lround(brightness));
+		color_note = fmt_tl("HLG can't show this color that bright. It has %d cd/m\u00B2 instead.", std::lround(brightness));
 	else if (video_peak > 0 && brightness > video_peak * 1.01)
-		note = fmt_tl("Brighter than the brightest possible color of the video (%d cd/m\u00B2).", std::lround(video_peak));
-	SetNote(note);
+		color_note = fmt_tl("Brighter than the brightest possible color of the video (%d cd/m\u00B2).", std::lround(video_peak));
+	SetNote(color_note);
 
 	UpdateImages();
 }
@@ -1630,6 +1645,7 @@ void DialogHDRColorPicker::UpdateImages() {
 	if (area_brightness != position.brightness) {
 		area_brightness = position.brightness;
 		wxImage image(256, 256);
+		unsigned char *image_data = image.GetData();
 		agi::hdr::ParallelFor(256, [&](int start, int end) {
 			std::array<uint16_t, 256 * 3> rgb;
 			std::array<uint8_t, 256 * 4> bgr0;
@@ -1641,7 +1657,7 @@ void DialogHDRColorPicker::UpdateImages() {
 					rgb[x * 3 + 2] = pixel.b;
 				}
 				mapper->Convert(rgb.data(), bgr0.data(), 256);
-				auto out = image.GetData() + y * 256 * 3;
+				auto out = image_data + y * 256 * 3;
 				for (int x = 0; x < 256; ++x) {
 					for (int i = 0; i < 3; ++i) *out++ = bgr0[x * 4 + 2 - i];
 				}
@@ -1668,19 +1684,23 @@ void DialogHDRColorPicker::UpdateImages() {
 }
 
 bool DialogHDRColorPicker::LoadVideo() {
-	if (video.width) return true;
+	if (video.width > 0 && video.height > 0) return true;
+
+	auto *provider = c->project->VideoProvider();
+	if (!provider) return false;
 
 	VideoFrame frame;
 	try {
-		frame = c->project->VideoProvider()->GetSourceFrame(c->videoController->GetFrameN());
+		frame = provider->GetSourceFrame(c->videoController->GetFrameN());
 	}
 	catch (agi::Exception const& err) {
 		LOG_E("dialog_colorpicker") << "Failed to get a frame for the eyedropper: " << err.GetMessage();
 		return false;
 	}
+	if (frame.width <= 0 || frame.height <= 0) return false;
 
 	bool const is_hdr = !frame.hdr.empty();
-	int const video_primaries = agi::hdr::IsKnownPrimaries(frame.color.primaries) ? frame.color.primaries : is_hdr ? 9 : 1;
+	int const video_primaries = agi::hdr::ResolvePrimaries(frame.color.primaries, is_hdr);
 	video.converter = {video_primaries, is_hdr ? frame.color.transfer : agi::hdr::TRANSFER_SRGB, primaries, transfer, white};
 	video.width = frame.width;
 	video.height = frame.height;
@@ -1689,6 +1709,7 @@ bool DialogHDRColorPicker::LoadVideo() {
 		return true;
 	}
 
+	video.rgb.clear();
 	video.rgb.reserve(size_t(frame.width) * frame.height * 3);
 	for (int y = 0; y < frame.height; ++y) {
 		auto pixel = &frame.data[size_t(frame.flipped ? frame.height - 1 - y : y) * frame.pitch];
@@ -1702,7 +1723,12 @@ bool DialogHDRColorPicker::LoadVideo() {
 void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 	auto const pixel = c->videoDisplay ? c->videoDisplay->GetVideoPixel(screen_position) : std::nullopt;
 	if (pixel) {
-		if (c->project->VideoProvider()->IsDolbyVisionOnly()) {
+		auto *provider = c->project->VideoProvider();
+		if (!provider) {
+			ClearEyedropper();
+			return;
+		}
+		if (provider->IsDolbyVisionOnly()) {
 			ClearEyedropper();
 			SetNote(_("This video only contains a picture for Dolby Vision (profile 5), so its real colors are unknown."));
 			return;
@@ -1712,6 +1738,7 @@ void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 			SetNote(_("Failed to read this frame of the video."));
 			return;
 		}
+		SetNote(color_note);
 		source = &video;
 		source_pixel = *pixel;
 	}
@@ -1732,7 +1759,8 @@ void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 		screen.rgb.resize(size * size * 3);
 		std::transform(image.GetData(), image.GetData() + screen.rgb.size(), screen.rgb.begin(), [](unsigned char value) { return value * 257; });
 		screen.width = screen.height = size;
-		screen.converter = {1, agi::hdr::TRANSFER_SRGB, primaries, transfer, white};
+		screen.converter = {agi::hdr::PRIMARIES_BT709, agi::hdr::TRANSFER_SRGB, primaries, transfer, white};
+		SetNote(color_note);
 		source = &screen;
 		source_pixel = {size / 2, size / 2};
 	}
@@ -1754,6 +1782,7 @@ void DialogHDRColorPicker::MoveEyedropper(wxPoint screen_position) {
 void DialogHDRColorPicker::ClearEyedropper() {
 	source = nullptr;
 	eyedropper_pixels->Clear();
+	SetNote(color_note);
 }
 
 void DialogHDRColorPicker::PickColor(wxPoint distance) {

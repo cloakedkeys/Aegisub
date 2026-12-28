@@ -59,6 +59,7 @@
 #include <libaegisub/ass/style_header.h>
 #include <libaegisub/of_type_adaptor.h>
 #include <libaegisub/split.h>
+#include <libaegisub/string.h>
 
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
@@ -242,8 +243,9 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 		new ColourButton(ColorsSizerBox, wxSize(55, 16), true, style->shadow, ColorValidator(&work->shadow))
 	};
 	// Nobody needs these for SDR
-	bool const show_colors16 = agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer))
-		|| std::any_of(color_properties.begin(), color_properties.end(), [&](StyleProperty property) {
+	is_hdr_script = agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer));
+	bool const show_colors16 = is_hdr_script
+		|| std::ranges::any_of(color_properties, [&](StyleProperty property) {
 			return !agi::ass::GetStyleProperty(work_info, property, "Default").empty();
 		});
 	if (show_colors16) {
@@ -253,23 +255,22 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 			Colors16[i]->SetToolTip(_("Color with 16 bits for HDR, like &HBBBBGGGGRRRR&. If it's empty, the color with 8 bits is used."));
 			Colors16[i]->Bind(wxEVT_TEXT, [=, this](wxCommandEvent&) { OnColor16Change(i); });
 
-			// Only colors of signs are HDR
-			auto is_enabled = [this](std::initializer_list<int> roles) {
-				return agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer))
-					&& std::find(roles.begin(), roles.end(), Role->GetSelection()) != roles.end();
-			};
 			HDRButtons[i] = new wxButton(ColorsSizerBox, -1, _("HDR..."), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
 			HDRButtons[i]->SetToolTip(_("Choose an HDR color for signs. Colors of dialogue are always SDR."));
 			HDRButtons[i]->Bind(wxEVT_BUTTON, [=, this](wxCommandEvent&) { ShowHDRPicker(i); });
-			HDRButtons[i]->Bind(wxEVT_UPDATE_UI, [=](wxUpdateUIEvent &evt) { evt.Enable(is_enabled({0, 2})); });
 			// With the role "Automatic", both kinds of lines can use the style, so this stays the one for SDR
 			Colors[i]->Bind(wxEVT_BUTTON, [=, this](wxCommandEvent &evt) {
-				if (is_enabled({2}))
+				if (is_hdr_script && Role->GetSelection() == 2)
 					ShowHDRPicker(i);
 				else
 					evt.Skip();
 			});
 		}
+		Role->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent &evt) {
+			UpdateHDRButtons();
+			evt.Skip();
+		});
+		UpdateHDRButtons();
 	}
 	for (int i = 0; i < 3; i++)
 		margin[i] = new wxSpinCtrl(MarginSizerBox, -1, std::to_wstring(style->Margin[i]),
@@ -363,24 +364,27 @@ DialogStyleEditor::DialogStyleEditor(wxWindow *parent, AssStyle *style, agi::Con
 
 	// Colors sizer
 	wxString colorLabels[] = { _("Primary"), _("Secondary"), _("Outline"), _("Shadow") };
-	auto colors16_sizer = new wxFlexGridSizer(4, 5, 5);
-	colors16_sizer->AddGrowableCol(2, 1);
-	if (!show_colors16) ColorsSizer->AddStretchSpacer(1);
-	for (int i = 0; i < 4; ++i) {
-		if (show_colors16) {
+	if (show_colors16) {
+		auto colors16_sizer = new wxFlexGridSizer(4, 5, 5);
+		colors16_sizer->AddGrowableCol(2, 1);
+		for (int i = 0; i < 4; ++i) {
 			colors16_sizer->Add(new wxStaticText(ColorsSizerBox, -1, colorLabels[i]), wxSizerFlags().CenterVertical());
 			colors16_sizer->Add(Colors[i], wxSizerFlags().CenterVertical());
 			colors16_sizer->Add(Colors16[i], wxSizerFlags().Expand());
 			colors16_sizer->Add(HDRButtons[i], wxSizerFlags().CenterVertical());
-			continue;
 		}
-		auto sizer = new wxBoxSizer(wxVERTICAL);
-		sizer->Add(new wxStaticText(ColorsSizerBox, -1, colorLabels[i]), 0, wxBOTTOM | wxALIGN_CENTER, 5);
-		sizer->Add(Colors[i], 0, wxBOTTOM | wxALIGN_CENTER, 5);
-		ColorsSizer->Add(sizer, 0, wxLEFT, i?5:0);
+		ColorsSizer->Add(colors16_sizer, wxSizerFlags(1).Expand());
 	}
-	if (!show_colors16) ColorsSizer->AddStretchSpacer(1);
-	ColorsSizer->Add(colors16_sizer, show_colors16);
+	else {
+		ColorsSizer->AddStretchSpacer(1);
+		for (int i = 0; i < 4; ++i) {
+			auto sizer = new wxBoxSizer(wxVERTICAL);
+			sizer->Add(new wxStaticText(ColorsSizerBox, -1, colorLabels[i]), 0, wxBOTTOM | wxALIGN_CENTER, 5);
+			sizer->Add(Colors[i], 0, wxBOTTOM | wxALIGN_CENTER, 5);
+			ColorsSizer->Add(sizer, 0, wxLEFT, i?5:0);
+		}
+		ColorsSizer->AddStretchSpacer(1);
+	}
 
 	// Margins
 	wxString marginLabels[] = { _("Left"), _("Right"), _("Vert") };
@@ -528,44 +532,39 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 
 		// Before anything is changed, as the user can still cancel
 		UpdateWorkStyle();
-		auto conversion = AskToConvertColors();
-		if (!conversion) return;
 
-		// Style name change
+		// Ask about style rename before color conversion so the line count matches what will actually change
+		std::optional<StyleRenamer> renamer;
 		bool did_rename = false;
-		if (work->name != new_name) {
-			if (!store && !is_new) {
-				StyleRenamer renamer(c, work->name, new_name);
-				if (renamer.NeedsReplace()) {
-					// See if user wants to update style name through script
-					int answer = wxMessageBox(
-						_("Do you want to change all instances of this style in the script to this new name?"),
-						_("Update script?"),
-						wxYES_NO | wxCANCEL);
+		bool const name_changed = work->name != new_name;
+		if (name_changed && !store && !is_new) {
+			renamer.emplace(c, work->name, new_name);
+			if (renamer->NeedsReplace()) {
+				int answer = wxMessageBox(
+					_("Do you want to change all instances of this style in the script to this new name?"),
+					_("Update script?"),
+					wxYES_NO | wxCANCEL);
 
-					if (answer == wxCANCEL) return;
-
-					if (answer == wxYES) {
-						did_rename = true;
-						renamer.Replace();
-					}
-				}
-				// The lines don't use this style anymore
-				if (!did_rename) conversion->lines.clear();
+				if (answer == wxCANCEL) return;
+				did_rename = answer == wxYES;
 			}
-
-			work->name = new_name;
 		}
 
-		UpdateWorkStyle();
+		bool const include_lines = !is_new && (!name_changed || did_rename);
+		auto conversion = AskToConvertColors(include_lines);
+		if (!conversion) return;
+
+		if (did_rename)
+			renamer->Replace();
+		if (name_changed)
+			work->name = new_name;
+
 		if (conversion->style_is_sign)
 			ConvertStyleColors(*conversion->style_is_sign);
-		if (!conversion->lines.empty()) {
-			auto const converter = agi::ass::RoleColorConverter::ForScript(work_info);
-			agi::ass::RoleColorConverter::Result result;
+		if (!conversion->converted_lines.empty()) {
 			for (auto& line : c->ass->Events) {
-				if (auto it = conversion->lines.find(&line); it != conversion->lines.end())
-					line.Text = converter.ConvertTags(line.Text.get(), it->second, result);
+				if (auto it = conversion->converted_lines.find(&line); it != conversion->converted_lines.end())
+					line.Text = std::move(it->second);
 			}
 		}
 		applied_role = agi::ass::GetStyleProperty(work_info, StyleProperty::Role, "Default");
@@ -588,7 +587,7 @@ void DialogStyleEditor::Apply(bool apply, bool close) {
 		if (!store)
 			c->ass->Commit(_("style change"), AssFile::COMMIT_STYLES
 				| (info_changed ? AssFile::COMMIT_SCRIPTINFO : 0)
-				| (did_rename ? AssFile::COMMIT_DIAG_FULL : conversion->lines.empty() ? 0 : AssFile::COMMIT_DIAG_TEXT));
+				| (did_rename ? AssFile::COMMIT_DIAG_FULL : conversion->converted_lines.empty() ? 0 : AssFile::COMMIT_DIAG_TEXT));
 
 		// Update preview
 		if (!close) SubsPreview->SetStyle(*style, work_info);
@@ -607,15 +606,15 @@ std::array<agi::Color *, 4> DialogStyleEditor::GetWorkColors() {
 
 void DialogStyleEditor::TransferColors() {
 	auto const colors = GetWorkColors();
-	std::array<agi::Color16, 4> old_colors;
+	std::array<agi::Color, 4> old_colors;
 	for (size_t i = 0; i < colors.size(); ++i)
-		old_colors[i] = agi::Color16(*colors[i]);
+		old_colors[i] = *colors[i];
 
 	TransferDataFromWindow();
 
 	for (size_t i = 0; i < colors.size(); ++i) {
 		// The one with 16 bits would be used instead of the one just chosen
-		if (old_colors[i] == agi::Color16(*colors[i])) continue;
+		if (agi::SameRGB(old_colors[i], *colors[i])) continue;
 		agi::ass::SetStyleProperty(work_info, color_properties[i], "Default", "");
 		if (Colors16[i]) Colors16[i]->ChangeValue("");
 	}
@@ -634,6 +633,14 @@ void DialogStyleEditor::OnColor16Change(size_t i) {
 		Colors[i]->SetColor(color);
 	}
 	SubsPreview->SetStyle(*work, work_info);
+}
+
+void DialogStyleEditor::UpdateHDRButtons() {
+	int const role = Role->GetSelection();
+	bool const enabled = is_hdr_script && (role == 0 || role == 2);
+	for (auto *button : HDRButtons) {
+		if (button) button->Enable(enabled);
+	}
 }
 
 void DialogStyleEditor::ShowHDRPicker(size_t i) {
@@ -661,19 +668,23 @@ void DialogStyleEditor::ShowHDRPicker(size_t i) {
 	SubsPreview->SetStyle(*work, work_info);
 }
 
-std::optional<DialogStyleEditor::RoleConversion> DialogStyleEditor::AskToConvertColors() {
+std::optional<DialogStyleEditor::RoleConversion> DialogStyleEditor::AskToConvertColors(bool include_lines) {
 	RoleConversion result;
 	auto const new_role = agi::ass::GetStyleProperty(work_info, StyleProperty::Role, "Default");
-	if (store || boost::iequals(new_role, applied_role)
-		|| !agi::ass::IsHDRTransfer(agi::ass::GetColorHeader(work_info, agi::ass::ColorHeader::Transfer)))
+	if (store || !is_hdr_script || agi::AsciiIEquals(new_role, applied_role))
 		return result;
 
 	auto const converter = agi::ass::RoleColorConverter::ForScript(work_info);
-	auto change = GetStyleRoleChange(c->ass->Info, c->ass->Styles, c->ass->Events, style->name, new_role);
-	// No line can use a new style yet
+	StyleRoleChange change;
 	if (is_new) {
-		change.lines.clear();
-		if (new_role.empty()) change.is_sign.reset();
+		// No line can use a new style yet, and style->name is still the default "Default"
+		if (!new_role.empty())
+			change.is_sign = agi::AsciiIEquals(new_role, "Typesetting");
+	}
+	else {
+		change = GetStyleRoleChange(c->ass->Info, c->ass->Styles, c->ass->Events, style->name, new_role);
+		if (!include_lines)
+			change.lines.clear();
 	}
 
 	// Only ask if something would really change
@@ -688,10 +699,10 @@ std::optional<DialogStyleEditor::RoleConversion> DialogStyleEditor::AskToConvert
 	}
 	for (auto [line, is_sign] : change.lines) {
 		agi::ass::RoleColorConverter::Result colors;
-		converter.ConvertTags(line->Text.get(), is_sign, colors);
-		if (colors.converted) result.lines.emplace(line, is_sign);
+		auto converted = converter.ConvertTags(line->Text.get(), is_sign, colors);
+		if (colors.converted) result.converted_lines.emplace(line, std::move(converted));
 	}
-	int const count = result.lines.size();
+	auto const count = static_cast<int>(result.converted_lines.size());
 	if (!result.style_is_sign && !count) return result;
 
 	wxRichMessageDialog dialog(this, result.style_is_sign
@@ -704,7 +715,7 @@ std::optional<DialogStyleEditor::RoleConversion> DialogStyleEditor::AskToConvert
 
 	switch (dialog.ShowModal()) {
 		case wxID_YES:
-			if (result.style_is_sign && count && !dialog.IsCheckBoxChecked()) result.lines.clear();
+			if (result.style_is_sign && count && !dialog.IsCheckBoxChecked()) result.converted_lines.clear();
 			return result;
 		case wxID_NO:
 			return RoleConversion{};

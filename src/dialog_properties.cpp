@@ -82,6 +82,7 @@ class DialogProperties {
 	wxComboBox *ColorMatch;      ///< Is the script made for a specific video?
 	wxTextCtrl *ReferenceWhite;  ///< Luminance of white in SDR
 	wxTextCtrl *PeakLuminance;   ///< Luminance of the brightest sign
+	wxButton *PeakFromSigns;
 
 	/// OK button handler
 	void OnOK(wxCommandEvent &event);
@@ -95,6 +96,8 @@ class DialogProperties {
 	void OnMatchVideo(wxCommandEvent &event);
 	/// Set peak luminance to the brightest color of all signs
 	void OnSetPeakFromSigns(wxCommandEvent &event);
+	/// Enable "From signs" only when the selected transfer function is HDR
+	void UpdatePeakFromSignsButton();
 	/// Get the current value of a color header in this dialog
 	std::string GetColorValue(ColorHeader header) const;
 	/// Check the colors, and ask the user if signs would look different
@@ -246,12 +249,11 @@ DialogProperties::DialogProperties(agi::Context *c)
 	MatchVideo->Enable(!!c->project->VideoProvider());
 	MatchVideo->Bind(wxEVT_BUTTON, &DialogProperties::OnMatchVideo, this);
 
-	auto PeakFromSigns = new wxButton(color_box, -1, _("From &signs"));
+	PeakFromSigns = new wxButton(color_box, -1, _("From &signs"));
 	PeakFromSigns->SetToolTip(_("Set the peak luminance to the brightest color which is visible in any sign"));
 	PeakFromSigns->Bind(wxEVT_BUTTON, &DialogProperties::OnSetPeakFromSigns, this);
-	PeakFromSigns->Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent &evt) {
-		evt.Enable(agi::ass::IsHDRTransfer(GetColorValue(ColorHeader::Transfer)));
-	});
+	Transfer->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent &) { UpdatePeakFromSignsButton(); });
+	UpdatePeakFromSignsButton();
 
 	auto color_sizer = new wxFlexGridSizer(5, 5, 5);
 	color_sizer->AddGrowableCol(1, 1);
@@ -361,10 +363,14 @@ void DialogProperties::OnSetLayoutResFromVideo(wxCommandEvent &) {
 void DialogProperties::OnSetYCbCrMatrixFromVideo(wxCommandEvent &) {
 	auto const provider = c->project->VideoProvider();
 	// The matrix of HDR video never matters for colors in scripts
-	if (agi::ass::GetHeadersForVideo(provider->GetColorInfo()).is_hdr)
+	if (provider->GetColorInfo().IsSupported())
 		YCbCrMatrix->SetValue("None");
 	else
 		YCbCrMatrix->SetValue(to_wx(agi::ycbcr::Header(provider->GetRealColorSpace()).to_best_practice_string()));
+}
+
+void DialogProperties::UpdatePeakFromSignsButton() {
+	PeakFromSigns->Enable(agi::ass::IsHDRTransfer(GetColorValue(ColorHeader::Transfer)));
 }
 
 std::string DialogProperties::GetColorValue(ColorHeader header) const {
@@ -396,7 +402,7 @@ bool DialogProperties::CheckColors() {
 	if (GetTransferCode(old_transfer) == GetTransferCode(new_transfer)
 		|| !(agi::ass::IsHDRTransfer(old_transfer) || agi::ass::IsHDRTransfer(new_transfer)))
 		return true;
-	int const signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events).size();
+	auto const signs = static_cast<int>(GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events).size());
 	if (!signs) return true;
 
 	return wxMessageBox(fmt_plural(signs,
@@ -413,10 +419,18 @@ void DialogProperties::OnMatchVideo(wxCommandEvent &evt) {
 		return;
 	}
 
-	auto const headers = agi::ass::GetHeadersForVideo(provider->GetColorInfo());
+	auto const color_info = provider->GetColorInfo();
+	auto const headers = agi::ass::GetHeadersForVideo(color_info);
+	if (headers.is_hdr && !color_info.IsSupported()) {
+		wxMessageBox(_("This HDR video uses a color matrix which Aegisub can't show accurately, so signs can't match its colors."),
+			_("Unsupported HDR video"), wxICON_WARNING | wxOK | wxCENTER, &d);
+		return;
+	}
+
 	Primaries->SetValue(to_wx(headers.primaries));
 	Transfer->SetValue(to_wx(headers.transfer));
 	ColorMatch->SetValue("Video");
+	UpdatePeakFromSignsButton();
 	OnSetYCbCrMatrixFromVideo(evt);
 }
 

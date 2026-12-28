@@ -119,17 +119,21 @@ class DialogStyleEditor final : public wxDialog {
 	void OnColor16Change(size_t i);
 	/// Choose a color for signs in scripts for HDR
 	void ShowHDRPicker(size_t i);
+	void UpdateHDRButtons();
+
+	bool is_hdr_script = false;
 
 	/// What has to be converted, as the role was changed in a script for HDR
 	struct RoleConversion {
 		/// Role of the style if its colors should be converted
 		std::optional<bool> style_is_sign;
-		/// Lines whose tags should be converted, and whether they are signs
-		std::map<const AssDialogue *, bool> lines;
+		/// Lines whose tags should be converted, mapped to their converted text
+		std::map<const AssDialogue *, std::string> converted_lines;
 	};
 	/// Ask what should be converted, if there is anything
+	/// @param include_lines Whether existing lines using this style will still use it after applying
 	/// @return Nothing if the user cancelled
-	std::optional<RoleConversion> AskToConvertColors();
+	std::optional<RoleConversion> AskToConvertColors(bool include_lines);
 	void ConvertStyleColors(bool is_sign);
 	void OnChildFocus(wxChildFocusEvent &event);
 	void OnCommandPreviewUpdate(wxCommandEvent &event);

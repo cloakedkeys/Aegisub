@@ -61,6 +61,8 @@
         { "command" : "edit/line/recombine" },
         { "command" : "edit/line/split/by_karaoke" },
         {},
+        { "submenu" : "main/subtitle/role and group", "text" : "Role and Group" },
+        {},
         { "submenu" : "main/subtitle/sort lines", "text" : "Sort All Lines" },
         { "submenu" : "main/subtitle/sort selected lines", "text" : "Sort Selected Lines" },
         { "command" : "grid/swap" },
