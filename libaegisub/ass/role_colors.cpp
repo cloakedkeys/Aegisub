@@ -17,10 +17,10 @@
 #include "libaegisub/ass/role_colors.h"
 
 #include "libaegisub/ass/color_header.h"
-#include "libaegisub/hdr_picker.h"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <vector>
 
 namespace {
@@ -57,10 +57,10 @@ std::optional<Color> parse_color(std::string_view value) {
 	// Like everywhere in Aegisub, h is fine as well. libass draws these as black.
 	if (digits.starts_with('H') || digits.starts_with('h')) digits.remove_prefix(1);
 	if (digits.ends_with('&')) digits.remove_suffix(1);
-	if (digits.empty() || digits.size() > 8 || digits.find_first_not_of("0123456789ABCDEFabcdef") != digits.npos) return {};
+	if (digits.empty() || digits.size() > 8) return {};
 	uint32_t bgr = 0;
-	for (char c : digits)
-		bgr = bgr * 16 + (c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+	auto const [ptr, err] = std::from_chars(digits.data(), digits.data() + digits.size(), bgr, 16);
+	if (err != std::errc() || ptr != digits.data() + digits.size()) return {};
 	return Color(bgr & 0xFF, bgr >> 8 & 0xFF, bgr >> 16 & 0xFF);
 }
 
@@ -72,11 +72,6 @@ void find_colors(std::string_view text, size_t pos, size_t end, std::vector<Colo
 	std::optional<Level> animation;
 
 	while (pos < end) {
-		if (text[pos] == '(') {
-			if (!animation) animation.emplace();
-			++pos;
-			continue;
-		}
 		if (text[pos] == ')') {
 			if (animation) {
 				// What is animated isn't the color from before it anymore
@@ -97,6 +92,12 @@ void find_colors(std::string_view text, size_t pos, size_t end, std::vector<Colo
 		size_t const next = std::min(text.find_first_of("\\()", start + 1), end);
 		auto const tag = text.substr(start + 1, next - start - 1);
 		pos = next;
+
+		if (next < end && text[next] == '(' && agi::ass::TrimHeader(tag) == "t") {
+			if (!animation) animation.emplace();
+			++pos;
+			continue;
+		}
 
 		auto& level = animation ? *animation : block;
 		if (tag.starts_with('r')) {
@@ -121,9 +122,9 @@ void find_colors(std::string_view text, size_t pos, size_t end, std::vector<Colo
 		// after colors with 8 bits, but those with 16 bits are invalid then.
 		size_t stray_end = next;
 		if (!animation && is_valid) {
-			while (stray_end < end && (text[stray_end] == ')' || text[stray_end] == ' ')) ++stray_end;
+			while (stray_end < end && (text[stray_end] == ')' || text[stray_end] == ' ' || text[stray_end] == '\t')) ++stray_end;
 			if (stray_end < end && text[stray_end] != '\\') is_valid = false;
-			while (stray_end > next && text[stray_end - 1] == ' ') --stray_end;
+			while (stray_end > next && (text[stray_end - 1] == ' ' || text[stray_end - 1] == '\t')) --stray_end;
 		}
 		ColorTag result{start, next, channel, {}, {}};
 		if (is_color16) {
@@ -164,8 +165,8 @@ void find_colors(std::string_view text, size_t pos, size_t end, std::vector<Colo
 
 namespace agi::ass {
 RoleColorConverter::RoleColorConverter(int primaries, int transfer, double white)
-: to_hdr(1, hdr::TRANSFER_SRGB, primaries, transfer, white)
-, to_sdr(primaries, transfer, 1, hdr::TRANSFER_SRGB, white)
+: to_hdr(hdr::PRIMARIES_BT709, hdr::TRANSFER_SRGB, primaries, transfer, white)
+, to_sdr(primaries, transfer, hdr::PRIMARIES_BT709, hdr::TRANSFER_SRGB, white)
 {
 }
 

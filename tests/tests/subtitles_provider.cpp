@@ -14,6 +14,7 @@
 //
 // Aegisub Project https://aegisub.org/
 
+#include <libass_helper.h>
 #include <main.h>
 
 #include "include/aegisub/subtitles_provider.h"
@@ -22,8 +23,6 @@
 #include "video_frame.h"
 
 #include <libaegisub/background_runner.h>
-
-#include <ass/ass.h>
 
 #include <algorithm>
 #include <array>
@@ -71,10 +70,9 @@ protected:
 
 	static void TearDownTestSuite() { provider.reset(); }
 
-	void SetUp() override {
+	static bool HasSystemFonts() {
 		auto const frame = Draw("", "Text", SDRFrame());
-		if (std::ranges::all_of(frame.data, [](int value) { return value == 0x60 || value == 0; }))
-			GTEST_SKIP() << "There are no fonts";
+		return !std::ranges::all_of(frame.data, [](int value) { return value == 0x60 || value == 0; });
 	}
 
 	static VideoFrame SDRFrame(int primaries = 1) {
@@ -142,18 +140,17 @@ Runner SubtitlesProviderTest::runner;
 
 /// Check without the provider whether there is a font with emoji
 bool HasEmoji() {
-	std::unique_ptr<ASS_Library, decltype(&ass_library_done)> library(ass_library_init(), ass_library_done);
-	ass_set_message_cb(library.get(), [](int, const char *, va_list, void *) { }, nullptr);
-	std::unique_ptr<ASS_Renderer, decltype(&ass_renderer_done)> renderer(ass_renderer_init(library.get()), ass_renderer_done);
+	auto library = test_libass::MakeSilentLibrary();
+	test_libass::RendererPtr renderer(ass_renderer_init(library.get()));
 	ass_set_frame_size(renderer.get(), width, height);
 	ass_set_storage_size(renderer.get(), width, height);
 	ass_set_fonts(renderer.get(), nullptr, "Sans", ASS_FONTPROVIDER_AUTODETECT, nullptr, 1);
-	std::unique_ptr<ASS_Compositor, decltype(&ass_compositor_free)> compositor(ass_compositor_new(renderer.get(), ASS_PIXFMT_RGBA8), ass_compositor_free);
+	test_libass::CompositorPtr compositor(ass_compositor_new(renderer.get(), ASS_PIXFMT_RGBA8));
 	std::string script = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour\nStyle: Default,Arial,60,&H00FFFFFF\n"
 		"[Events]\nFormat: Start, End, Style, Text\nDialogue: 0:00:00.00,0:00:01.00,Default," EMOJI "\n";
-	std::unique_ptr<ASS_Track, decltype(&ass_free_track)> track(ass_read_memory(library.get(), script.data(), script.size(), nullptr), ass_free_track);
+	test_libass::TrackPtr track(ass_read_memory(library.get(), script.data(), script.size(), nullptr));
 	ass_track_set_feature(track.get(), ASS_FEATURE_COLOR_GLYPHS, 1);
-	std::unique_ptr<const ASS_Frame, decltype(&ass_frame_unref)> frame(ass_compositor_render(compositor.get(), track.get(), 0, nullptr), ass_frame_unref);
+	test_libass::FramePtr frame(ass_compositor_render(compositor.get(), track.get(), 0, nullptr));
 	for (auto region = frame ? frame->regions : nullptr; region; region = region->next) {
 		for (int y = 0; y < region->h; ++y) {
 			auto const row = static_cast<const uint8_t *>(region->bitmap) + ptrdiff_t(y) * region->stride;
@@ -177,6 +174,20 @@ void ExpectNear(Color const& expected, Color const& actual, int tolerance = 1) {
 Color Round(const float (&rgb)[3]) {
 	return {int(std::lround(rgb[0] * 255)), int(std::lround(rgb[1] * 255)), int(std::lround(rgb[2] * 255))};
 }
+}
+
+TEST_F(SubtitlesProviderTest, unloaded_and_groups) {
+	auto fresh = libass::Create("", &runner);
+	ASSERT_NE(nullptr, fresh);
+	EXPECT_TRUE(fresh->SupportsGroups());
+
+	auto sdr = SDRFrame();
+	fresh->DrawSubtitles(sdr, 0);
+	EXPECT_EQ((Color{0x60, 0x60, 0x60}), Pixel(sdr, 50, 50));
+
+	auto hdr = HDRFrame();
+	fresh->DrawSubtitles(hdr, 0);
+	EXPECT_TRUE(hdr.hdr.empty());
 }
 
 TEST_F(SubtitlesProviderTest, emoji) {
@@ -208,6 +219,8 @@ TEST_F(SubtitlesProviderTest, emoji) {
 }
 
 TEST_F(SubtitlesProviderTest, symbols_keep_text_color) {
+	if (!HasSystemFonts())
+		GTEST_SKIP() << "There are no fonts";
 	// Not emoji unless followed by U+FE0F
 	EXPECT_EQ(0, CountColored(Draw("", "\xE2\x9D\xA4\xE2\x98\x8E", SDRFrame())));
 }
@@ -238,8 +251,8 @@ TEST_F(SubtitlesProviderTest, generic) {
 TEST_F(SubtitlesProviderTest, hdr_script_on_sdr_video) {
 	std::string const headers = "Transfer Function: PQ\nPeak Luminance: 600";
 	auto script = Script(headers, "");
-	std::unique_ptr<ASS_Library, decltype(&ass_library_done)> library(ass_library_init(), ass_library_done);
-	std::unique_ptr<ASS_Track, decltype(&ass_free_track)> track(ass_read_memory(library.get(), script.data(), script.size(), nullptr), ass_free_track);
+	auto library = test_libass::MakeSilentLibrary();
+	test_libass::TrackPtr track(ass_read_memory(library.get(), script.data(), script.size(), nullptr));
 	ASSERT_TRUE(track);
 	float expected[] = {150 / 255.f, 120 / 255.f, 100 / 255.f};
 	ass_track_color_to_sdr(track.get(), expected);
@@ -295,6 +308,8 @@ TEST_F(SubtitlesProviderTest, flipped_frame) {
 }
 
 TEST_F(SubtitlesProviderTest, new_renderer) {
+	if (!HasSystemFonts())
+		GTEST_SKIP() << "There are no fonts";
 	auto const before = Draw("", "Text", SDRFrame());
 	provider->Reinitialize();
 	EXPECT_EQ(0, GetMaxDifference(before, Draw("", "Text", SDRFrame())));

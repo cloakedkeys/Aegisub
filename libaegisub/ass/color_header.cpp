@@ -17,12 +17,13 @@
 #include "libaegisub/ass/color_header.h"
 
 #include "libaegisub/hdr.h"
+#include "libaegisub/string.h"
 #include "libaegisub/util.h"
 
-#include <boost/algorithm/string/predicate.hpp>
-
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 
 namespace {
 struct Value {
@@ -31,40 +32,43 @@ struct Value {
 	int code;
 };
 
-constexpr Value primaries_values[] = {
-	{"BT.709", 1},
-	{"BT.2020", 9},
-	{"Display P3", 12},
-	{"BT.601-525", 6},
-	{"BT.601-625", 5},
-};
+constexpr std::array<Value, 5> primaries_values{{
+	{"BT.709", agi::hdr::PRIMARIES_BT709},
+	{"BT.2020", agi::hdr::PRIMARIES_BT2020},
+	{"Display P3", agi::hdr::PRIMARIES_DISPLAY_P3},
+	{"BT.601-525", agi::hdr::PRIMARIES_BT601_525},
+	{"BT.601-625", agi::hdr::PRIMARIES_BT601_625},
+}};
 
-constexpr Value transfer_values[] = {
+constexpr std::array<Value, 6> transfer_values{{
 	{"SDR", agi::hdr::TRANSFER_SRGB}, // All curves for SDR count as the same
 	{"BT.1886", agi::hdr::TRANSFER_SRGB},
 	{"sRGB", agi::hdr::TRANSFER_SRGB},
 	{"PQ", agi::hdr::TRANSFER_PQ},
 	{"HLG", agi::hdr::TRANSFER_HLG},
 	{"Linear", agi::hdr::TRANSFER_LINEAR},
+}};
+
+constexpr std::array<std::string_view, 5> primaries_names{
+	"BT.709", "BT.2020", "Display P3", "BT.601-525", "BT.601-625"
+};
+constexpr std::array<std::string_view, 6> transfer_names{
+	"SDR", "BT.1886", "sRGB", "PQ", "HLG", "Linear"
+};
+constexpr std::array<std::string_view, 2> match_names{
+	"Video", "Generic"
 };
 
 template<size_t N>
-const Value *find(Value const (&values)[N], std::string_view name) {
-	auto it = std::find_if(std::begin(values), std::end(values),
-		[&](Value const& value) { return boost::iequals(value.name, name); });
-	return it == std::end(values) ? nullptr : it;
-}
-
-template<size_t N>
-std::vector<std::string_view> names(Value const (&values)[N]) {
-	std::vector<std::string_view> result;
-	for (auto const& value : values) result.push_back(value.name);
-	return result;
+Value const *find(std::array<Value, N> const& values, std::string_view name) {
+	auto it = std::ranges::find_if(values,
+		[&](Value const& value) { return agi::AsciiIEquals(value.name, name); });
+	return it == values.end() ? nullptr : &*it;
 }
 
 std::optional<double> parse_luminance(std::string_view value) {
 	double luminance;
-	if (!agi::util::try_parse(value, &luminance) || !(luminance > 0 && luminance <= 10000)) return {};
+	if (!agi::util::try_parse(value, &luminance) || !(luminance > 0 && luminance <= agi::hdr::PQ_PEAK)) return {};
 	return luminance;
 }
 }
@@ -81,11 +85,11 @@ std::string_view GetColorHeaderKey(ColorHeader header) {
 	return {};
 }
 
-std::vector<std::string_view> GetColorHeaderValues(ColorHeader header) {
+std::span<const std::string_view> GetColorHeaderValues(ColorHeader header) {
 	switch (header) {
-		case ColorHeader::Primaries: return names(primaries_values);
-		case ColorHeader::Transfer:  return names(transfer_values);
-		case ColorHeader::Match:     return {"Video", "Generic"};
+		case ColorHeader::Primaries: return primaries_names;
+		case ColorHeader::Transfer:  return transfer_names;
+		case ColorHeader::Match:     return match_names;
 		default:                     return {};
 	}
 }
@@ -94,16 +98,19 @@ bool IsValidColorHeader(ColorHeader header, std::string_view value) {
 	value = TrimHeader(value);
 	if (header == ColorHeader::ReferenceWhite || header == ColorHeader::PeakLuminance)
 		return parse_luminance(value).has_value();
-	auto const values = GetColorHeaderValues(header);
-	return std::any_of(values.begin(), values.end(), [&](std::string_view v) { return boost::iequals(v, value); });
+	return std::ranges::any_of(GetColorHeaderValues(header),
+		[&](std::string_view v) { return agi::AsciiIEquals(v, value); });
 }
 
 bool IsSameColorHeader(ColorHeader header, std::string_view a, std::string_view b) {
 	a = TrimHeader(a);
 	b = TrimHeader(b);
-	if (header == ColorHeader::ReferenceWhite || header == ColorHeader::PeakLuminance)
-		return a == b || (parse_luminance(a) && parse_luminance(a) == parse_luminance(b));
-	return boost::iequals(a, b);
+	if (header == ColorHeader::ReferenceWhite || header == ColorHeader::PeakLuminance) {
+		if (a == b) return true;
+		auto const lum_a = parse_luminance(a);
+		return lum_a && lum_a == parse_luminance(b);
+	}
+	return agi::AsciiIEquals(a, b);
 }
 
 bool IsHDRTransfer(std::string_view transfer) {
@@ -113,7 +120,7 @@ bool IsHDRTransfer(std::string_view transfer) {
 
 int GetPrimariesCode(std::string_view primaries, std::string_view transfer) {
 	auto value = find(primaries_values, TrimHeader(primaries));
-	return value ? value->code : IsHDRTransfer(transfer) ? 9 : 1;
+	return value ? value->code : IsHDRTransfer(transfer) ? hdr::PRIMARIES_BT2020 : hdr::PRIMARIES_BT709;
 }
 
 int GetTransferCode(std::string_view transfer) {
@@ -122,13 +129,13 @@ int GetTransferCode(std::string_view transfer) {
 }
 
 double GetReferenceWhite(std::string_view value) {
-	return std::max(parse_luminance(TrimHeader(value)).value_or(203), 1.);
+	return std::max(parse_luminance(TrimHeader(value)).value_or(hdr::DEFAULT_REFERENCE_WHITE), 1.);
 }
 
 VideoHeaders GetHeadersForVideo(hdr::ColorInfo const& color) {
 	VideoHeaders headers{};
 	// Both have the same primaries
-	int const primaries = color.primaries == 7 ? 6 : color.primaries;
+	int const primaries = color.primaries == hdr::PRIMARIES_SMPTE240M ? hdr::PRIMARIES_BT601_525 : color.primaries;
 	for (auto const& value : primaries_values) {
 		if (value.code == primaries) headers.primaries = value.name;
 	}
@@ -149,8 +156,11 @@ VideoHeaders GetHeadersForVideo(hdr::ColorInfo const& color) {
 }
 
 std::string FormatPeakLuminance(double luminance) {
+	if (!(luminance > 0)) return "1";
 	// Don't round up because of tiny errors
-	return std::to_string(static_cast<int>(std::clamp(std::ceil(luminance - 0.01), 1., 10000.)));
+	double const rounded = std::ceil(luminance - 0.01);
+	double const clamped = rounded > 1. ? std::min(rounded, hdr::PQ_PEAK) : 1.;
+	return std::to_string(static_cast<int>(clamped));
 }
 
 std::string_view TrimHeader(std::string_view value) {

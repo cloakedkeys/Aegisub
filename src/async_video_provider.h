@@ -127,6 +127,7 @@ public:
 
 	/// Don't draw lines of these groups anymore
 	void SetHiddenGroups(std::vector<std::string> groups);
+	bool SupportsGroups() const;
 
 	/// Ask the video provider to change YCbCr matrices
 	void SetColorSpace(agi::ycbcr::Header matrix);

@@ -19,14 +19,67 @@
 #include <libaegisub/log.h>
 #include <libaegisub/util.h>
 
+#include <condition_variable>
 #include <cstdlib>
 #include <ctime>
+#include <mutex>
+#include <queue>
+#include <thread>
+
+namespace {
+class TestMainLoop {
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::queue<agi::dispatch::Thunk> queue;
+	bool stop = false;
+	std::thread worker;
+
+public:
+	TestMainLoop() : worker([this] {
+		while (true) {
+			agi::dispatch::Thunk thunk;
+			{
+				std::unique_lock lock(mutex);
+				cv.wait(lock, [this] { return stop || !queue.empty(); });
+				if (stop && queue.empty())
+					return;
+				thunk = std::move(queue.front());
+				queue.pop();
+			}
+			thunk();
+		}
+	}) { }
+
+	~TestMainLoop() { Stop(); }
+
+	void Post(agi::dispatch::Thunk thunk) {
+		{
+			std::lock_guard lock(mutex);
+			if (stop) return;
+			queue.push(std::move(thunk));
+		}
+		cv.notify_one();
+	}
+
+	void Stop() {
+		{
+			std::lock_guard lock(mutex);
+			if (stop) return;
+			stop = true;
+		}
+		cv.notify_one();
+		if (worker.joinable())
+			worker.join();
+	}
+};
+}
 
 int main(int argc, char **argv) {
-	// There is no event loop, but others may wait for the main thread. Errors have
-	// to end the program, as Async() would send them to the main thread again.
-	agi::dispatch::Init([](agi::dispatch::Thunk thunk) {
-		agi::dispatch::Background().Async([thunk]() noexcept { thunk(); });
+	// There is no UI event loop, so run main-thread callbacks on a dedicated
+	// serial worker thread and drain/join it before tearing down logging.
+	TestMainLoop main_loop;
+	agi::dispatch::Init([&main_loop](agi::dispatch::Thunk thunk) {
+		main_loop.Post(std::move(thunk));
 	});
 	agi::util::InitLocale();
 
@@ -38,6 +91,7 @@ int main(int argc, char **argv) {
 
 	int retval = RUN_ALL_TESTS();
 
+	main_loop.Stop();
 	delete agi::log::log;
 
 	return retval;

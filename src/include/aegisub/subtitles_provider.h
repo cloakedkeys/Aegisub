@@ -48,9 +48,13 @@ public:
 	virtual ~SubtitlesProvider() = default;
 	virtual void LoadSubtitles(const char *data, size_t len)=0;
 	void LoadSubtitles(AssFile *subs, int time = -1);
+	/// Draw subtitles onto dst. When SupportsHDR() is true and dst.hdr is non-empty,
+	/// the provider tone-maps dst into dst.data and clears dst.hdr before returning.
 	virtual void DrawSubtitles(VideoFrame &dst, double time)=0;
 	/// Can it draw on HDR video before tone mapping?
 	virtual bool SupportsHDR() const { return false; }
+	/// Can it hide subtitle groups via SetHiddenGroups()?
+	virtual bool SupportsGroups() const { return false; }
 	virtual void Reinitialize() { }
 	/// Don't draw lines of these groups, also after loading other subtitles
 	virtual void SetHiddenGroups(std::vector<std::string> const&) { }

@@ -60,4 +60,17 @@ template<typename... Args>
 void AppendStr(std::string& str, Args&&... args) {
 	detail::AppendStr(str, {args...});
 }
+
+/// Locale-independent ASCII case-insensitive equality (matches libass's ass_strncasecmp)
+inline constexpr bool AsciiIEquals(std::string_view a, std::string_view b) noexcept {
+	if (a.size() != b.size()) return false;
+	for (size_t i = 0; i < a.size(); ++i) {
+		unsigned char ca = static_cast<unsigned char>(a[i]);
+		unsigned char cb = static_cast<unsigned char>(b[i]);
+		if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if (ca != cb) return false;
+	}
+	return true;
+}
 } // namespace agi

@@ -36,13 +36,14 @@ std::vector<KaraokeSyllable> ParseKaraokeSyllables(const AssDialogue *line) {
 	syl.duration = 0;
 	syl.tag_type = "\\k";
 
-	size_t markers = agi::ass::GetMarkersLength(line->Text.get());
+	size_t const markers = agi::ass::GetMarkersLength(line->Text.get());
+	size_t offset = 0;
 
 	for (auto& block : line->ParseTags()) {
 		std::string text = block->GetText();
 
-		if (markers > 0) {
-			markers -= text.size();
+		if (offset < markers) {
+			offset += text.size();
 			syl.markers += text;
 			continue;
 		}

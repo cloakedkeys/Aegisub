@@ -17,6 +17,7 @@
 #include "video_frame.h"
 
 #include <boost/gil.hpp>
+#include <cassert>
 #include <wx/image.h>
 
 namespace {
@@ -47,6 +48,7 @@ void ToneMap(VideoFrame &frame) {
 }
 
 wxImage GetImage(VideoFrame const& frame) {
+	assert(frame.hdr.empty());
 	using namespace boost::gil;
 
 	wxImage img(frame.width, frame.height);

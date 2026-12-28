@@ -74,6 +74,10 @@ TEST(aegisub_tags, set_tag) {
 	EXPECT_EQ("{\\b1\\i1}Text", set_tag("|{\\b0\\i1\\b0}Text", "\\b", "1"));
 	EXPECT_EQ("{\\b1}{comment}Text", set_tag("{comment}|Text", "\\b", "1"));
 	EXPECT_EQ("{\\b1}", set_tag("|", "\\b", "1"));
+	// \alpha sets all four channels, so a later \1a must be placed after \alpha instead of being shadowed
+	EXPECT_EQ("{\\1a&H10&\\alpha&H40&\\1a&H80&}Text", set_tag("|{\\1a&H10&\\alpha&H40&}Text", "\\1a", "&H80&"));
+	// \c alias and whitespace inside tag must still report exact shift
+	EXPECT_EQ("{\\c&H112233&}Text", set_tag("|{\\c &H0000FF& }Text", "\\1c", "&H112233&"));
 }
 
 // \r resets everything before it

@@ -17,15 +17,14 @@
 #include "libaegisub/ass/style_header.h"
 
 #include "libaegisub/color.h"
-
-#include <boost/algorithm/string/predicate.hpp>
+#include "libaegisub/string.h"
 
 #include <vector>
 
 namespace {
 std::string_view normalize_name(std::string_view name) {
 	name.remove_prefix(std::min(name.find_first_not_of('*'), name.size()));
-	return boost::iequals(name, "Default") ? "Default" : name;
+	return agi::AsciiIEquals(name, "Default") ? "Default" : name;
 }
 
 struct Marker {
@@ -65,7 +64,7 @@ std::string_view GetStyleHeaderKey(StyleProperty property) {
 }
 
 bool IsStyleHeaderKey(std::string_view key) {
-	return std::any_of(style_properties.begin(), style_properties.end(),
+	return std::ranges::any_of(style_properties,
 		[&](StyleProperty property) { return key == GetStyleHeaderKey(property); });
 }
 
@@ -73,11 +72,22 @@ bool IsValidStyleProperty(StyleProperty property, std::string_view value) {
 	value = TrimHeader(value);
 	switch (property) {
 		case StyleProperty::Role:
-			return boost::iequals(value, "Dialogue") || boost::iequals(value, "Typesetting");
+			return agi::AsciiIEquals(value, "Dialogue") || agi::AsciiIEquals(value, "Typesetting");
 		case StyleProperty::Group:
 			return !value.empty() && value.find_first_of("=\\}\r\n") == value.npos;
 		default:
 			return Color16::Parse(value).has_value();
+	}
+}
+
+bool IsSameStyleProperty(StyleProperty property, std::string_view a, std::string_view b) {
+	a = TrimHeader(a);
+	b = TrimHeader(b);
+	if (!IsValidStyleProperty(property, a)) return false;
+	switch (property) {
+		case StyleProperty::Role:  return agi::AsciiIEquals(a, b);
+		case StyleProperty::Group: return a == b;
+		default:                   return Color16::Parse(a) == Color16::Parse(b);
 	}
 }
 
@@ -89,6 +99,7 @@ size_t GetMarkersLength(std::string_view text) {
 }
 
 std::string_view GetMarker(std::string_view text, StyleProperty property) {
+	if (property != StyleProperty::Role && property != StyleProperty::Group) return {};
 	// The first one of each kind counts
 	for (auto marker = get_marker(text); marker.length; text.remove_prefix(marker.length), marker = get_marker(text)) {
 		if (marker.property == property) return marker.value;
@@ -97,17 +108,20 @@ std::string_view GetMarker(std::string_view text, StyleProperty property) {
 }
 
 std::string SetMarker(std::string_view text, StyleProperty property, std::string_view value) {
+	if (property != StyleProperty::Role && property != StyleProperty::Group)
+		return std::string(text);
+
 	value = TrimHeader(value);
 	auto const old_value = GetMarker(text, property);
 	// Names of groups are shown to viewers, so another spelling is a change
-	bool const is_same = property == StyleProperty::Group ? value == old_value : boost::iequals(value, old_value);
+	bool const is_same = property == StyleProperty::Group ? value == old_value : agi::AsciiIEquals(value, old_value);
 	if (is_same || (!value.empty() && !IsValidStyleProperty(property, value)))
 		return std::string(text);
 
 	std::string new_marker;
 	if (!value.empty())
 		new_marker = property == StyleProperty::Group ? "{group:" + std::string(value) + "}" :
-			boost::iequals(value, "Dialogue") ? "{dialogue}" : "{ts}";
+			agi::AsciiIEquals(value, "Dialogue") ? "{dialogue}" : "{ts}";
 
 	std::string result;
 	for (auto marker = get_marker(text); marker.length; text.remove_prefix(marker.length), marker = get_marker(text)) {
@@ -143,13 +157,7 @@ std::string_view StyleHeader::Value() const {
 
 bool StyleHeader::HasValue(std::string_view other) const {
 	auto value = Value();
-	other = TrimHeader(other);
-	if (value.empty()) return false;
-	switch (property) {
-		case StyleProperty::Role:  return boost::iequals(value, other);
-		case StyleProperty::Group: return value == other;
-		default:                   return Color16::Parse(value) == Color16::Parse(other);
-	}
+	return !value.empty() && IsSameStyleProperty(property, value, other);
 }
 
 /// Call a function for each name. It can change the name, or return false to remove it.
@@ -180,11 +188,7 @@ bool StyleHeader::ChangeNames(Func&& func) {
 	}
 	if (!changed) return false;
 
-	std::string new_list;
-	for (auto const& name : names) {
-		if (&name != &names.front()) new_list += ',';
-		new_list += name;
-	}
+	std::string new_list = agi::Join(",", names);
 	if (removed_first)
 		new_list.erase(0, std::min(new_list.find_first_not_of(" \t"), new_list.size()));
 	text.replace(text.size() - list.size(), list.size(), new_list);
@@ -196,16 +200,18 @@ bool StyleHeader::HasStyles() const {
 }
 
 bool StyleHeader::Contains(std::string_view style) const {
-	bool found = false;
-	StyleHeader(*this).ChangeNames([&](std::string const& name) {
-		found |= IsSameStyle(name, style);
-		return true;
-	});
-	return found;
+	auto const list = List();
+	for (size_t start = 0; start <= list.size(); ) {
+		auto const end = std::min(list.find(',', start), list.size());
+		auto const name = TrimHeader(list.substr(start, end - start));
+		if (!name.empty() && IsSameStyle(name, style)) return true;
+		start = end + 1;
+	}
+	return false;
 }
 
 void StyleHeader::Add(std::string_view style) {
-	if (HasStyles() && !List().ends_with(',')) text += ',';
+	if (HasStyles() && !TrimHeader(List()).ends_with(',')) text += ',';
 	text += style;
 }
 

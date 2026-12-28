@@ -16,7 +16,7 @@
 
 #include <libaegisub/ass/role_colors.h>
 
-#include <libaegisub/hdr_picker.h>
+#include <libaegisub/hdr.h>
 
 #include <main.h>
 
@@ -167,6 +167,9 @@ TEST(lagi_role_colors, to_sign) {
 		{"{\\1c&h102030&\\1hc&h555566667777&}", "{\\1c&h102030&\\1hc&h555566667777&}", 0},
 		// Invalid ones are ignored by renderers
 		{"{\\1cA\\1hc&H12&}Text", "{\\1cA8\\1hcA16\\1hc&H12&}Text", 1},
+		// Parentheses outside \t() must not start an animation scope
+		{"{(note)\\1cA}Text", "{(note)\\1cA8\\1hcA16}Text", 1},
+		{"{\\1cA8\\fnFont(1\\1hcA16}Text", "{\\1cA8\\fnFont(1\\1hcA16}Text", 0},
 		// Templates
 		{"{\\1c!color()!\\3c$x\\fs!f(1)!}", "{\\1c!color()!\\3c$x\\fs!f(1)!}", 0},
 		{"{\\1c!f(\"\\1hc\")!\\3cA}", "{\\1c!f(\"\\1hc\")!\\3cA8\\3hcA16}", 1},

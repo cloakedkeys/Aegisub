@@ -144,13 +144,15 @@ public:
 			AppendCheckItem(ids[i], "_");
 		}
 
+		auto const *provider = c->project->VideoProvider();
+		bool const enabled = provider && provider->SupportsGroups();
 		for (size_t i = 0; i < groups.size(); ++i) {
 			wxString label = to_wx(groups[i]);
 			label.Replace("\t", " ");
 			auto item = FindItemByPosition(i);
 			item->SetItemLabel(wxControl::EscapeMnemonics(label));
 			item->Check(c->videoController->IsGroupVisible(groups[i]));
-			item->Enable(!!c->project->VideoProvider());
+			item->Enable(enabled);
 		}
 	}
 
@@ -310,9 +312,9 @@ public:
 		// This also gets clicks on unrelated things such as the toolbar, so
 		// the window ID ranges really need to be unique
 		size_t id = static_cast<size_t>(evt.GetId() - id_base);
-		if (context && std::any_of(group_menus.begin(), group_menus.end(), [&](GroupMenu *menu) { return menu->OnClick(evt.GetId(), context); }))
+		if (context && std::ranges::any_of(group_menus, [&](GroupMenu *menu) { return menu->OnClick(evt.GetId(), context); }))
 			return;
-		if (id < items.size() && context)
+		if (id < items.size() && !items[id].empty() && context)
 			cmd::call(items[id], context);
 
 #ifdef __WXMAC__

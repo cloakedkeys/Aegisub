@@ -32,7 +32,7 @@ All other dependencies are either stored in the repository or are included as su
 
 Building:
 
-1. Clone Aegisub's repository: `git clone https://github.com/TypesettingTools/Aegisub.git`
+1. Clone Aegisub's repository: `git clone https://github.com/cloakedkeys/Aegisub.git`
 2. From the Visual Studio "x64 Native Tools Command Prompt", generate the build directory: `meson build -Ddefault_library=static` (if building for release, add `--buildtype=release`)
 3. Build with `cd build` and `ninja`
 
@@ -76,7 +76,7 @@ meson setup build_static \
   -Dbuildtype=debugoptimized \
   -Dbuild_osx_bundle=true \
   -Dmacos_deployment_target="${deployment_target}" \
-  --force-fallback-for=boost
+  --force-fallback-for=boost,libass
 meson compile -C build_static
 meson test -C build_static --verbose
 export AEGISUB_BUNDLE_SIGNATURE=-

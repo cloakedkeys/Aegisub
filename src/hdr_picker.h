@@ -19,6 +19,8 @@
 #include <libaegisub/color.h>
 #include <libaegisub/hdr.h>
 
+#include <array>
+
 /// Everything needed to choose HDR colors, apart from the window
 namespace agi::hdr {
 	/// A color as shown in the picker
@@ -63,10 +65,6 @@ namespace agi::hdr {
 		/// of the script
 		int GetRange(Color16 color) const;
 	};
-
-	/// Convert a color. It stays exactly the same if this isn't needed.
-	/// @param[out] fits False if the color doesn't exist in the target, so that the result is another one
-	Color16 ConvertColor(ColorConverter const& converter, Color16 color, bool *fits = nullptr);
 
 	/// Get a color from a frame, or the average of a square around it
 	/// @param rgb R, G and B for each pixel, without padding

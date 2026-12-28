@@ -18,17 +18,13 @@
 
 #include "ass_dialogue.h"
 #include "ass_info.h"
-#include "ass_override.h"
 #include "ass_style.h"
 
 #include <libaegisub/ass/style_header.h>
 #include <libaegisub/exception.h>
-#include <libaegisub/hdr.h>
+#include <libaegisub/string.h>
 
 #include <algorithm>
-#include <array>
-#include <boost/algorithm/string/predicate.hpp>
-#include <cmath>
 #include <cstdarg>
 #include <memory>
 #include <set>
@@ -41,217 +37,37 @@ extern "C" {
 namespace {
 using agi::ass::StyleProperty;
 
-/// Everything that decides which colors are drawn. While something is animated,
-/// this has the brightest color and everything that is visible at any time.
-struct State {
-	/// Luminance in cd/m^2, for \1c to \4c
-	std::array<double, 4> luminance;
-	/// Smallest transparency
-	std::array<int, 4> alpha;
-	std::array<double, 2> border;
-	std::array<double, 2> shadow;
-};
-
-struct Style : State {
-	std::string name;
-	int border_style;
-};
-
-class PeakFinder {
-	agi::hdr::ColorConverter to_linear;
-	/// The first one is only used if the script has no default style
-	std::vector<Style> styles;
-
-	std::optional<double> peak;
-
-	const Style *event_style = nullptr;
-	/// Can be another one after \r
-	const Style *style = nullptr;
-	State state;
-	bool is_karaoke = false;
-	bool is_empty = true;
-	/// Same as peak, for shadows of the current line
-	std::optional<double> shadow_peak;
-
-	double GetLuminance(agi::Color16 color) const {
-		// The brightest component counts, as for tone mapping
-		float rgb[] = {color.r / 65535.f, color.g / 65535.f, color.b / 65535.f};
-		to_linear.Convert(rgb);
-		return *std::max_element(std::begin(rgb), std::end(rgb)) * 10000.;
+void append_sanitized_line(std::string &script, std::string_view line) {
+	script.reserve(script.size() + line.size() + 1);
+	for (char c : line) {
+		if (c != '\r' && c != '\n')
+			script.push_back(c);
 	}
-
-	void AddStyle(std::vector<AssInfo> const& info, AssStyle const& style) {
-		Style result;
-		std::array const colors{style.primary, style.secondary, style.outline, style.shadow};
-		for (size_t i = 0; i < colors.size(); ++i) {
-			auto const color16 = agi::Color16::Parse(agi::ass::GetStyleProperty(info, agi::ass::color_properties[i], style.name));
-			result.luminance[i] = GetLuminance(color16.value_or(agi::Color16(colors[i])));
-			result.alpha[i] = colors[i].a;
-		}
-		result.border = {style.outline_w, style.outline_w};
-		result.shadow = {style.shadow_w, style.shadow_w};
-		result.name = style.name;
-		result.border_style = style.borderstyle;
-		styles.push_back(std::move(result));
-	}
-
-	const Style *FindStyle(std::string_view name) const {
-		// The last one wins if there are several
-		auto it = std::find_if(styles.rbegin(), styles.rend(),
-			[&](Style const& style) { return agi::ass::IsSameStyle(style.name, name); });
-		return it == styles.rend() ? nullptr : &*it;
-	}
-
-	void Reset(const Style *new_style) {
-		style = new_style;
-		state = *style;
-	}
-
-	void SetTag(AssOverrideTag const& tag, bool is_animated) {
-		std::string_view const name = tag.Name;
-		// Without a value, a tag resets something to the style. This is never animated.
-		auto const param = tag.Params.empty() || tag.Params[0].omitted ? nullptr : &tag.Params[0];
-		if (!param) is_animated = false;
-
-		// While it's animated, the old value can be visible as well
-		auto set = [&](auto &value, auto new_value, auto const& strongest) {
-			value = is_animated ? strongest(value, new_value) : new_value;
-		};
-		auto max = [](double a, double b) { return std::max(a, b); };
-		auto min = [](int a, int b) { return std::min(a, b); };
-		auto max_size = [](double a, double b) { return std::max(std::abs(a), std::abs(b)); };
-
-		if (name == "\\t") {
-			if (!tag.Params.empty() && !tag.Params.back().omitted) {
-				for (auto const& animated : tag.Params.back().Get<AssDialogueBlockOverride *>()->Tags)
-					SetTag(animated, true);
-			}
-		}
-		else if (name == "\\r") {
-			auto const new_style = param ? FindStyle(param->Get<std::string>()) : nullptr;
-			Reset(new_style ? new_style : event_style);
-		}
-		else if (name == "\\k" || name == "\\K" || name == "\\kf" || name == "\\ko")
-			is_karaoke = true;
-		else if (name == "\\alpha") {
-			for (int i = 0; i < 4; ++i)
-				set(state.alpha[i], param ? param->Get<int>() : style->alpha[i], min);
-		}
-		else if (name == "\\bord" || name == "\\xbord" || name == "\\ybord") {
-			for (int i = 0; i < 2; ++i) {
-				if (name == "\\bord" || (name == "\\xbord") == (i == 0))
-					set(state.border[i], param ? param->Get<double>() : style->border[i], max);
-			}
-		}
-		else if (name == "\\shad" || name == "\\xshad" || name == "\\yshad") {
-			for (int i = 0; i < 2; ++i) {
-				if (name == "\\shad" || (name == "\\xshad") == (i == 0))
-					set(state.shadow[i], param ? param->Get<double>() : style->shadow[i], max_size);
-			}
-		}
-		else if (name == "\\c")
-			SetColor(0, param, false, is_animated);
-		else if (name.size() >= 3 && name[1] >= '1' && name[1] <= '4') {
-			int const channel = name[1] - '1';
-			auto const type = name.substr(2);
-			if (type == "a")
-				set(state.alpha[channel], param ? param->Get<int>() : style->alpha[channel], min);
-			else if (type == "c" || type == "hc")
-				SetColor(channel, param, type == "hc", is_animated);
-		}
-	}
-
-	void SetColor(int channel, const AssOverrideParameter *param, bool is_color16, bool is_animated) {
-		double luminance;
-		if (!param)
-			luminance = style->luminance[channel];
-		else if (!is_color16)
-			luminance = GetLuminance(agi::Color16(param->Get<agi::Color>()));
-		else if (auto const color = agi::Color16::Parse(param->Get<std::string>()))
-			luminance = GetLuminance(*color);
-		else
-			return; // Invalid ones are ignored
-
-		state.luminance[channel] = is_animated ? std::max(state.luminance[channel], luminance) : luminance;
-	}
-
-	void Draw(int channel, std::optional<double> &result) const {
-		if (state.alpha[channel] < 255)
-			result = std::max(result.value_or(0), state.luminance[channel]);
-	}
-
-	void DrawText() {
-		bool const has_border = state.border[0] != 0 || state.border[1] != 0;
-		bool const has_shadow = state.shadow[0] != 0 || state.shadow[1] != 0;
-		is_empty = false;
-		Draw(0, peak);
-		if (is_karaoke) Draw(1, peak);
-		if (has_border) Draw(2, peak);
-		// Invisible text without a border doesn't have a shadow
-		if (has_shadow && (has_border || is_karaoke || state.alpha[0] < 255 || style->border_style == 3))
-			Draw(3, shadow_peak);
-	}
-
-public:
-	PeakFinder(std::vector<AssInfo> const& info, EntryList<AssStyle> const& script_styles, int primaries, int transfer)
-	: to_linear(primaries, transfer, primaries, agi::hdr::TRANSFER_LINEAR, 10000)
-	{
-		AddStyle(info, AssStyle());
-		for (auto const& style : script_styles) AddStyle(info, style);
-	}
-
-	void AddLine(AssDialogue const& line) {
-		event_style = FindStyle(line.Style.get());
-		if (!event_style) event_style = FindStyle("Default");
-		Reset(event_style);
-		is_karaoke = false;
-		is_empty = true;
-		shadow_peak.reset();
-
-		for (auto const& block : line.ParseTags()) {
-			switch (block->GetType()) {
-				case AssBlockType::OVERRIDE:
-					for (auto const& tag : static_cast<AssDialogueBlockOverride const&>(*block).Tags)
-						SetTag(tag, false);
-					break;
-				case AssBlockType::PLAIN:
-				case AssBlockType::DRAWING:
-					if (!block->GetText().empty()) DrawText();
-					break;
-				case AssBlockType::COMMENT:
-					break;
-			}
-		}
-
-		// A single box behind everything instead of shadows, as it is at the end of the line
-		if (style->border_style == 4) {
-			shadow_peak.reset();
-			if (!is_empty) Draw(3, shadow_peak);
-		}
-		if (shadow_peak)
-			peak = std::max(peak.value_or(0), *shadow_peak);
-	}
-
-	std::optional<double> Get() const { return peak; }
-};
+	script.push_back('\n');
+}
 }
 
 std::vector<const AssDialogue *> GetSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, bool include_comments) {
 	std::string script = "[Script Info]\n";
-	for (auto const& line : info) script += line.GetEntryData() + '\n';
-	script += "[V4+ Styles]\n";
-	for (auto const& line : styles) script += line.GetEntryData() + '\n';
-	script += "[Events]\n";
+	for (auto const& line : info)
+		append_sanitized_line(script, line.GetEntryData());
+
+	script += "[V4+ Styles]\n"
+		"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+		"Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+		"Alignment, MarginL, MarginR, MarginV, Encoding\n";
+	for (auto const& line : styles)
+		append_sanitized_line(script, line.GetEntryData());
+
+	script += "[Events]\n"
+		"Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
 	std::vector<const AssDialogue *> lines;
 	for (auto const& line : events) {
-		if (line.Comment) {
-			if (!include_comments) continue;
-			AssDialogue copy(line);
-			copy.Comment = false;
-			script += copy.GetEntryData() + '\n';
-		}
-		else
-			script += line.GetEntryData() + '\n';
+		if (line.Comment && !include_comments) continue;
+		std::string data = line.GetEntryData();
+		if (line.Comment && data.starts_with("Comment:"))
+			data.replace(0, 8, "Dialogue:");
+		append_sanitized_line(script, data);
 		lines.push_back(&line);
 	}
 
@@ -281,12 +97,12 @@ StyleRoleChange GetStyleRoleChange(std::vector<AssInfo> const& info, EntryList<A
 		std::string const& name = line.Style.get();
 		if (agi::ass::IsSameStyle(name, style)) return true;
 		// The default style is also used if the one of a line doesn't exist
-		return agi::ass::IsSameStyle(style, "Default") && std::none_of(styles.begin(), styles.end(),
+		return agi::ass::IsSameStyle(style, "Default") && std::ranges::none_of(styles,
 			[&](AssStyle const& other) { return agi::ass::IsSameStyle(other.name, name); });
 	};
 	auto get_role = [&](std::string_view role, std::set<const AssDialogue *> const& signs) -> std::optional<bool> {
 		// Single lines can still have a marker with the other role, but the style is made for this one
-		if (!role.empty()) return boost::iequals(role, "Typesetting");
+		if (!role.empty()) return agi::AsciiIEquals(role, "Typesetting");
 		std::optional<bool> result;
 		for (auto const& line : events) {
 			if (line.Comment || !uses_style(line)) continue;
@@ -312,14 +128,14 @@ StyleRoleChange GetStyleRoleChange(std::vector<AssInfo> const& info, EntryList<A
 std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<AssDialogue> const& events) {
 	std::vector<std::string> groups{"Dialogue", "Signs"};
 	auto add = [&](std::string_view group) {
-		// Comparing without case is slow, and mostly not needed
-		if (group.empty() || std::find(groups.begin(), groups.end(), group) != groups.end()) return;
-		if (std::none_of(groups.begin(), groups.end(), [&](std::string const& other) { return boost::iequals(other, group); }))
+		if (group.empty() || std::ranges::find(groups, group) != groups.end()) return;
+		if (std::ranges::none_of(groups, [&](std::string const& other) { return agi::AsciiIEquals(other, group); }))
 			groups.emplace_back(group);
 	};
 
+	auto const key = agi::ass::GetStyleHeaderKey(StyleProperty::Group);
 	for (auto const& line : info) {
-		if (line.Key() == agi::ass::GetStyleHeaderKey(StyleProperty::Group))
+		if (line.Key() == key)
 			add(agi::ass::StyleHeader(StyleProperty::Group, line.Value()).Value());
 	}
 	for (auto const& line : events) {
@@ -327,11 +143,4 @@ std::vector<std::string> GetGroups(std::vector<AssInfo> const& info, EntryList<A
 			add(agi::ass::GetMarker(line.Text.get(), StyleProperty::Group));
 	}
 	return groups;
-}
-
-std::optional<double> GetPeakLuminanceOfSigns(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles, EntryList<AssDialogue> const& events, int primaries, int transfer) {
-	PeakFinder finder(info, styles, primaries, transfer);
-	for (auto line : GetSigns(info, styles, events))
-		finder.AddLine(*line);
-	return finder.Get();
 }

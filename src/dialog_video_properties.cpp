@@ -150,7 +150,7 @@ int prompt_choice_dialog(const wxString& message, const wxString& caption, const
 /// @return Did the user agree, and are all headers set?
 bool set_up_hdr(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
 	auto const headers = agi::ass::GetHeadersForVideo(new_provider->GetColorInfo());
-	int const signs = GetSigns(file->Info, file->Styles, file->Events).size();
+	auto const signs = static_cast<int>(GetSigns(file->Info, file->Styles, file->Events).size());
 
 	wxString message = fmt_tl(
 		/* TRANSLATORS: Keep the space between the two line breaks; it's required for the message
@@ -177,7 +177,8 @@ bool set_up_hdr(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow 
 	return true;
 }
 
-bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
+bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent, wxString &commit_msg) {
+	commit_msg = _("change ycbcr matrix");
 	// When opening dummy video only want to set the script properties if
 	// they were previously unset
 	if (!new_provider->ShouldSetVideoProperties()) {
@@ -229,8 +230,10 @@ bool update_ycbcr_matrix(AssFile *file, const AsyncVideoProvider *new_provider, 
 	bool declined = false;
 	if (is_hdr) {
 		if (!agi::ass::HasColorHeaders(file->Info) && OPT_GET("Video/HDR Video Warning")->GetBool()) {
-			if (set_up_hdr(file, new_provider, parent))
+			if (set_up_hdr(file, new_provider, parent)) {
+				commit_msg = _("set up HDR");
 				return true;
+			}
 			declined = true;
 		}
 	}
@@ -586,8 +589,9 @@ bool update_layout_res(AssFile *file, const AsyncVideoProvider *new_provider, wx
 }
 
 void UpdateVideoProperties(AssFile *file, const AsyncVideoProvider *new_provider, wxWindow *parent) {
-	if (update_ycbcr_matrix(file, new_provider, parent))
-		file->Commit(_("change ycbcr matrix"), AssFile::COMMIT_SCRIPTINFO);
+	wxString commit_msg;
+	if (update_ycbcr_matrix(file, new_provider, parent, commit_msg))
+		file->Commit(commit_msg, AssFile::COMMIT_SCRIPTINFO);
 
 	if (update_play_res(file, new_provider, parent))
 		file->Commit(_("change script resolution"), AssFile::COMMIT_SCRIPTINFO);

@@ -54,7 +54,7 @@ if ([string]::IsNullOrEmpty($gitBranch)) {
 }
 $gitHash = git -C $repositoryRootPath rev-parse --short HEAD 2>$null
 $gitVersionString = $gitRevision, $gitBranch, $gitHash -join '-'
-$exactGitTag = git -C $repositoryRootPath describe --exact-match --tags 2>$null
+$exactGitTag = git -C $repositoryRootPath describe --exact-match --tags --match 'v*' 2>$null
 
 if ($gitVersionString -eq $version['BUILD_GIT_VERSION_STRING']) {
   exit 0

@@ -374,6 +374,7 @@ jobs:
           tar -xJf build/meson-dist/*.tar.xz -C distcheck/
           test -e distcheck/*/subprojects/luabins/meson.build
           test -e distcheck/*/subprojects/LuaJIT*/meson.build
+          test -e distcheck/*/subprojects/libass/meson.build
 
       - name: Upload artifacts - tarball
         uses: actions/upload-artifact@v7

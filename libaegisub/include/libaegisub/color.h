@@ -60,4 +60,9 @@ namespace agi {
 		Color ToColor(unsigned char alpha = 0) const;
 		std::string GetAssFormatted() const;
 	};
+
+	/// Compare only the red, green, and blue components (ignoring alpha)
+	inline constexpr bool SameRGB(Color const& a, Color const& b) noexcept {
+		return a.r == b.r && a.g == b.g && a.b == b.b;
+	}
 }

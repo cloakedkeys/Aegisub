@@ -20,8 +20,9 @@
 #include "libaegisub/log.h"
 #include "libaegisub/string.h"
 
-#include <algorithm>
 #include <boost/range/adaptor/reversed.hpp>
+
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 
@@ -127,8 +128,6 @@ static int moon_line(lua_State *L, int lua_line, std::string const& file) {
 
 /// Remove the location at the start of a message, like [string "test.lua"]:123:
 static void strip_location(std::string &message) {
-	// This isn't a std::regex because the locale set by InitLocale() can break
-	// [0-9] with libc++
 	static constexpr std::string_view start = "[string \"", end = "\"]:";
 	if (!message.starts_with(start)) return;
 	auto pos = message.find(end, start.size());
@@ -138,7 +137,7 @@ static void strip_location(std::string &message) {
 	pos = line;
 	while (pos < message.size() && message[pos] >= '0' && message[pos] <= '9')
 		++pos;
-	if (pos > line && message.compare(pos, 2, ": ") == 0)
+	if (pos > line && std::string_view(message).substr(pos).starts_with(": "))
 		message.erase(0, pos + 2);
 }
 

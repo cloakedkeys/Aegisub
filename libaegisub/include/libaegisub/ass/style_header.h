@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -64,8 +65,12 @@ namespace agi::ass {
 	/// Would libass accept this value? If not, it ignores the header.
 	bool IsValidStyleProperty(StyleProperty property, std::string_view value);
 
+	/// Are two valid values equivalent for this style property?
+	bool IsSameStyleProperty(StyleProperty property, std::string_view a, std::string_view b);
+
 	/// Length of all markers for role and group at the start of an event, like
 	/// "{ts}{group:Songs}". They only work there, so new tags have to come after them.
+	/// Expects in-memory event text (with Aegisub {=N} extradata already stripped).
 	size_t GetMarkersLength(std::string_view text);
 
 	/// Get the role ("Dialogue" or "Typesetting") or group set by the markers of an
@@ -73,7 +78,7 @@ namespace agi::ass {
 	std::string_view GetMarker(std::string_view text, StyleProperty property);
 
 	/// Set or remove (empty value) the role or group of an event. Everything else
-	/// stays the same. Nothing happens if the value isn't valid.
+	/// stays the same. Nothing happens if the property isn't Role/Group or the value isn't valid.
 	std::string SetMarker(std::string_view text, StyleProperty property, std::string_view value);
 
 	/// Do both names mean the same style? * at the start and the case of "Default" don't matter.
@@ -122,9 +127,10 @@ namespace agi::ass {
 	/// Get the value for a style, or an empty string if there is none
 	template<typename List>
 	std::string GetStyleProperty(List const& info, StyleProperty property, std::string_view style) {
+		auto const key = GetStyleHeaderKey(property);
 		std::string value;
 		for (auto const& line : info) {
-			if (line.Key() != GetStyleHeaderKey(property)) continue;
+			if (line.Key() != key) continue;
 			StyleHeader header(property, line.Value());
 			// The last one wins, but invalid ones are ignored
 			if (!header.Value().empty() && header.Contains(style))
@@ -142,18 +148,20 @@ namespace agi::ass {
 
 		auto const key = GetStyleHeaderKey(property);
 		std::string const old_value = GetStyleProperty(info, property, style);
-		if (value.empty() ? old_value.empty() : StyleHeader(property, old_value + "=").HasValue(value))
+		if (value.empty() ? old_value.empty() : IsSameStyleProperty(property, old_value, value))
 			return false;
 
 		// It could be in more than one header
 		for (auto it = info.begin(); it != info.end(); ) {
-			StyleHeader header(property, it->Value());
-			if (it->Key() == key && !header.Value().empty() && header.Remove(style)) {
-				if (!header.HasStyles()) {
-					it = info.erase(it);
-					continue;
+			if (it->Key() == key) {
+				StyleHeader header(property, it->Value());
+				if (!header.Value().empty() && header.Remove(style)) {
+					if (!header.HasStyles()) {
+						it = info.erase(it);
+						continue;
+					}
+					it->SetValue(header.Text());
 				}
-				it->SetValue(header.Text());
 			}
 			++it;
 		}
@@ -173,15 +181,15 @@ namespace agi::ass {
 
 		StyleHeader header(property, std::string(value) + "=");
 		header.Add(style);
-		info.emplace(last == info.end() ? last : last + 1, key, header.Text());
+		info.emplace(last == info.end() ? last : std::next(last), key, header.Text());
 		return true;
 	}
 
 	/// Is there any header for a color with 16 bits?
 	template<typename List>
 	bool HasColor16(List const& info) {
-		return std::any_of(info.begin(), info.end(), [](auto const& line) {
-			return std::any_of(color_properties.begin(), color_properties.end(),
+		return std::ranges::any_of(info, [](auto const& line) {
+			return std::ranges::any_of(color_properties,
 				[&](StyleProperty property) { return line.Key() == GetStyleHeaderKey(property); });
 		});
 	}
@@ -192,12 +200,12 @@ namespace agi::ass {
 	///                 one or missing, it was set on purpose and always stays.
 	template<typename SourceList, typename List>
 	bool RemoveOutdatedColor16(SourceList const& old_info, List &info, StyleProperty property, std::string_view style, Color old_color, Color new_color) {
-		if (Color16(old_color) == Color16(new_color)) return false;
+		if (SameRGB(old_color, new_color)) return false;
 		auto const color16 = Color16::Parse(GetStyleProperty(info, property, style));
 		if (!color16 || color16 != Color16::Parse(GetStyleProperty(old_info, property, style))) return false;
 		// It isn't outdated if it fits, either rounded or without the lower 8 bits
 		Color const cut_off(color16->r >> 8, color16->g >> 8, color16->b >> 8);
-		if (Color16(new_color) == Color16(color16->ToColor()) || Color16(new_color) == Color16(cut_off)) return false;
+		if (SameRGB(new_color, color16->ToColor()) || SameRGB(new_color, cut_off)) return false;
 		return SetStyleProperty(info, property, style, "");
 	}
 
