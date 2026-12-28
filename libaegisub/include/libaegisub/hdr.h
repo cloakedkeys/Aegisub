@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <libaegisub/color.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -29,14 +31,33 @@
 /// H.273, which are also used by FFmpeg.
 namespace agi::hdr {
 	enum {
+		PRIMARIES_BT709 = 1,
+		PRIMARIES_UNSPECIFIED = 2,
+		PRIMARIES_BT470M = 4,
+		PRIMARIES_BT601_625 = 5,
+		PRIMARIES_BT601_525 = 6,
+		PRIMARIES_SMPTE240M = 7,
+		PRIMARIES_FILM = 8,
+		PRIMARIES_BT2020 = 9,
+		PRIMARIES_XYZ = 10,
+		PRIMARIES_DCI_P3 = 11,
+		PRIMARIES_DISPLAY_P3 = 12,
+		PRIMARIES_EBU3213 = 22
+	};
+
+	enum {
 		TRANSFER_LINEAR = 8,
 		TRANSFER_SRGB = 13,
 		TRANSFER_PQ = 16,
 		TRANSFER_HLG = 18
 	};
 
+	inline constexpr double PQ_PEAK = 10000;
+	inline constexpr double HLG_PEAK = 1000;
+	inline constexpr double DEFAULT_REFERENCE_WHITE = 203;
+
 	struct ColorInfo {
-		int primaries = 2;
+		int primaries = PRIMARIES_UNSPECIFIED;
 		int transfer = 2;
 		int matrix = 2;
 		bool full_range = false;
@@ -57,6 +78,13 @@ namespace agi::hdr {
 	bool GetPrimariesMatrix(int from, int to, Matrix &result);
 
 	bool IsKnownPrimaries(int primaries);
+
+	/// Resolve unspecified/unknown primaries to BT.2020 (HDR) or BT.709 (SDR)
+	int ResolvePrimaries(int primaries, bool is_hdr);
+
+	/// SMPTE ST 2084 (PQ) transfer functions between signal [0, 1] and luminance [0, 10000] cd/m^2
+	double PQToLinear(double value);
+	double LinearToPQ(double luminance);
 
 	/// A frame with 9 to 16 bits per component in planes of 16-bit integers
 	struct Planes {
@@ -79,8 +107,8 @@ namespace agi::hdr {
 	/// @param[out] rgb R, G and B for each pixel, without padding
 	void ToRGB(Planes const& planes, ColorInfo const& color, std::vector<uint16_t> &rgb);
 
-	/// Converts HDR to sRGB as described in ITU-R BT.2390, with the same result as
-	/// ass_track_color_to_sdr(), but fast enough for video. 203 cd/m^2 become white.
+	/// Converts HDR to sRGB as described in ITU-R BT.2390, matching
+	/// ass_track_color_to_sdr(), fast enough for video. 203 cd/m^2 become white.
 	class ToneMapper {
 		ColorInfo color;
 		/// Light of each component. For PQ in cd/m^2, for HLG relative to the scene.
@@ -91,8 +119,8 @@ namespace agi::hdr {
 		std::vector<float> scale;
 		/// sRGB with 8 bits, by square root
 		std::vector<uint8_t> encode;
-		std::array<float, 3> luma;
-		std::array<std::array<float, 3>, 3> matrix;
+		std::array<float, 3> luma{};
+		std::array<std::array<float, 3>, 3> matrix{};
 
 	public:
 		explicit ToneMapper(ColorInfo const& color);
@@ -111,21 +139,26 @@ namespace agi::hdr {
 		int from = TRANSFER_SRGB;
 		int to = TRANSFER_SRGB;
 		bool is_needed = false;
-		double white = 203;
-		Matrix matrix;
-		std::array<double, 3> luma_from, luma_to;
+		bool same_primaries = true;
+		double white = DEFAULT_REFERENCE_WHITE;
+		Matrix matrix{};
+		std::array<double, 3> luma_from{}, luma_to{};
 
 	public:
 		/// Doesn't change anything
 		ColorConverter() = default;
 		/// @param white Luminance of white in SDR in cd/m^2, for converting to HDR
-		ColorConverter(int from_primaries, int from_transfer, int to_primaries, int to_transfer, double white = 203);
+		ColorConverter(int from_primaries, int from_transfer, int to_primaries, int to_transfer, double white = DEFAULT_REFERENCE_WHITE);
 
 		explicit operator bool() const { return is_needed; }
 		/// Convert R, G and B from 0 to 1. Colors which don't exist in the target are clipped.
 		/// @return False if this was the case
 		bool Convert(float (&rgb)[3]) const;
 	};
+
+	/// Convert a 16-bit color. It stays exact if no conversion is needed.
+	/// @param[out] fits False if the color doesn't exist in the target, so that the result is another one
+	Color16 ConvertColor(ColorConverter const& converter, Color16 color, bool *fits = nullptr);
 
 	/// Part of subtitles: premultiplied R, G, B and A with 16 bits
 	struct Region {

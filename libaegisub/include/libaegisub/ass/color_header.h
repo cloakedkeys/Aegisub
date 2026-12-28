@@ -16,11 +16,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
-#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace agi::hdr { struct ColorInfo; }
 
@@ -47,13 +47,13 @@ namespace agi::ass {
 	/// Key of the header, e.g. "Color Primaries"
 	std::string_view GetColorHeaderKey(ColorHeader header);
 
-	/// Get all valid values, or an empty list for headers with a luminance
-	std::vector<std::string_view> GetColorHeaderValues(ColorHeader header);
+	/// Get all valid values, or an empty span for headers with a luminance
+	std::span<const std::string_view> GetColorHeaderValues(ColorHeader header);
 
 	/// Would libass accept this value? If not, it's the same as if the header was missing.
 	bool IsValidColorHeader(ColorHeader header, std::string_view value);
 
-	/// Are both values the same for libass?
+	/// Are both values equivalent (case-insensitive for named headers, or equal valid luminances / identical raw text)?
 	bool IsSameColorHeader(ColorHeader header, std::string_view a, std::string_view b);
 
 	/// Is this a transfer function for HDR?
@@ -87,9 +87,10 @@ namespace agi::ass {
 	/// Get the value which is used, or an empty string if the header is missing
 	template<typename List>
 	std::string GetColorHeader(List const& info, ColorHeader header) {
+		auto const key = GetColorHeaderKey(header);
 		std::string value;
 		for (auto const& line : info) {
-			if (line.Key() == GetColorHeaderKey(header))
+			if (line.Key() == key)
 				value = TrimHeader(line.Value());
 		}
 		return value;
@@ -101,17 +102,20 @@ namespace agi::ass {
 	bool SetColorHeader(List &info, ColorHeader header, std::string_view value) {
 		auto const key = GetColorHeaderKey(header);
 		value = TrimHeader(value);
+
 		if (GetColorHeader(info, header) == value) return false;
 
 		if (value.empty()) {
-			// Otherwise one of the others would be used
+			bool removed = false;
 			for (auto it = info.begin(); it != info.end(); ) {
-				if (it->Key() == key)
+				if (it->Key() == key) {
 					it = info.erase(it);
+					removed = true;
+				}
 				else
 					++it;
 			}
-			return true;
+			return removed;
 		}
 
 		for (auto it = info.end(); it != info.begin(); ) {
@@ -128,9 +132,8 @@ namespace agi::ass {
 	/// Does the script have any of these headers?
 	template<typename List>
 	bool HasColorHeaders(List const& info) {
-		for (auto header : color_headers) {
-			if (!GetColorHeader(info, header).empty()) return true;
-		}
-		return false;
+		return std::ranges::any_of(color_headers, [&](ColorHeader header) {
+			return !GetColorHeader(info, header).empty();
+		});
 	}
 }

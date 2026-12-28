@@ -14,54 +14,40 @@
 //
 // Aegisub Project https://aegisub.org/
 
-#include "libaegisub/hdr_picker.h"
+#include "hdr_picker.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace {
-constexpr double PEAK = 10000;
 /// Makes steps of the saturation look similar, like in a picker for SDR
 constexpr double GAMMA = 2.2;
 
-double convert_gray(agi::hdr::ColorConverter const& converter, double value) {
-	float rgb[] = {float(value), float(value), float(value)};
-	converter.Convert(rgb);
-	return rgb[0];
-}
-
-/// PQ is made for equal steps, so it's used for the slider with any transfer function
-double to_pq(double brightness) {
-	static const agi::hdr::ColorConverter converter(9, agi::hdr::TRANSFER_LINEAR, 9, agi::hdr::TRANSFER_PQ, PEAK);
-	return convert_gray(converter, brightness / PEAK);
-}
-
-double from_pq(double value) {
-	static const agi::hdr::ColorConverter converter(9, agi::hdr::TRANSFER_PQ, 9, agi::hdr::TRANSFER_LINEAR, PEAK);
-	return convert_gray(converter, value) * PEAK;
+inline double clamp_safe(double value, double lo, double hi) {
+	return value > lo ? (value < hi ? value : hi) : lo;
 }
 
 uint16_t to_16bit(double value) {
-	return static_cast<uint16_t>(std::lround(std::clamp(value, 0., 1.) * 65535));
+	return static_cast<uint16_t>(std::lround(clamp_safe(value, 0., 1.) * 65535));
 }
 }
 
 namespace agi::hdr {
 PickerModel::PickerModel(int primaries, int transfer)
 : primaries(primaries)
-, max_brightness(transfer == TRANSFER_HLG ? 1000 : PEAK)
-, max_position(to_pq(max_brightness))
-, to_linear(primaries, transfer, primaries, TRANSFER_LINEAR, PEAK)
-, from_linear(primaries, TRANSFER_LINEAR, primaries, transfer, PEAK)
+, max_brightness(transfer == TRANSFER_HLG ? HLG_PEAK : PQ_PEAK)
+, max_position(LinearToPQ(max_brightness))
+, to_linear(primaries, transfer, primaries, TRANSFER_LINEAR, PQ_PEAK)
+, from_linear(primaries, TRANSFER_LINEAR, primaries, transfer, PQ_PEAK)
 {
-	GetPrimariesMatrix(primaries, 1, to_bt709);
-	GetPrimariesMatrix(primaries, 12, to_p3);
+	GetPrimariesMatrix(primaries, PRIMARIES_BT709, to_bt709);
+	GetPrimariesMatrix(primaries, PRIMARIES_DISPLAY_P3, to_p3);
 }
 
 std::array<double, 3> PickerModel::GetLinear(Color16 color) const {
 	float rgb[] = {color.r / 65535.f, color.g / 65535.f, color.b / 65535.f};
 	to_linear.Convert(rgb);
-	return {rgb[0] * PEAK, rgb[1] * PEAK, rgb[2] * PEAK};
+	return {rgb[0] * PQ_PEAK, rgb[1] * PQ_PEAK, rgb[2] * PQ_PEAK};
 }
 
 PickerColor PickerModel::Get(Color16 color, PickerColor const& previous) const {
@@ -93,14 +79,14 @@ PickerColor PickerModel::Get(Color16 color, PickerColor const& previous) const {
 
 Color16 PickerModel::GetColor(PickerColor const& color) const {
 	double const hue = (color.hue - std::floor(color.hue)) * 6;
-	double const saturation = std::clamp(color.saturation, 0., 1.);
-	double const brightness = std::clamp(color.brightness, 0., max_brightness);
+	double const saturation = clamp_safe(color.saturation, 0., 1.);
+	double const brightness = clamp_safe(color.brightness, 0., max_brightness);
 
 	auto get_component = [&](double offset) {
 		// Distance to the next pure color with this component
 		double const distance = std::abs(std::fmod(hue - offset + 9, 6) - 3);
 		double const value = 1 - saturation * std::clamp(distance - 1, 0., 1.);
-		return static_cast<float>(std::pow(value, GAMMA) * brightness / PEAK);
+		return static_cast<float>(std::pow(value, GAMMA) * brightness / PQ_PEAK);
 	};
 	float rgb[] = {get_component(0), get_component(2), get_component(4)};
 	from_linear.Convert(rgb);
@@ -108,12 +94,12 @@ Color16 PickerModel::GetColor(PickerColor const& color) const {
 }
 
 double PickerModel::GetPosition(double brightness) const {
-	return std::clamp(to_pq(std::max(brightness, 0.)) / max_position, 0., 1.);
+	return clamp_safe(LinearToPQ(std::max(brightness, 0.)) / max_position, 0., 1.);
 }
 
 double PickerModel::GetBrightness(double position) const {
 	if (position >= 1) return max_brightness;
-	return position > 0 ? from_pq(position * max_position) : 0;
+	return position > 0 ? PQToLinear(position * max_position) : 0;
 }
 
 int PickerModel::GetRange(Color16 color) const {
@@ -121,19 +107,18 @@ int PickerModel::GetRange(Color16 color) const {
 	// Colors with 10 bits are never exact
 	double const tolerance = 0.002 * std::max({rgb[0], rgb[1], rgb[2]});
 	auto fits = [&](Matrix const& matrix) {
-		return std::all_of(matrix.begin(), matrix.end(), [&](std::array<double, 3> const& row) {
+		return std::ranges::all_of(matrix, [&](std::array<double, 3> const& row) {
 			return row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2] >= -tolerance;
 		});
 	};
-	return fits(to_bt709) ? 1 : fits(to_p3) ? 12 : primaries;
-}
-
-Color16 ConvertColor(ColorConverter const& converter, Color16 color, bool *fits) {
-	// This is exact if nothing has to be converted
-	float rgb[] = {color.r / 65535.f, color.g / 65535.f, color.b / 65535.f};
-	bool const result = converter.Convert(rgb);
-	if (fits) *fits = result;
-	return {to_16bit(rgb[0]), to_16bit(rgb[1]), to_16bit(rgb[2])};
+	if (primaries == PRIMARIES_BT709 || fits(to_bt709))
+		return PRIMARIES_BT709;
+	// Only report Display P3 when the script's primaries are at least as wide as P3
+	bool const wider_than_p3 = primaries == PRIMARIES_BT2020 || primaries == PRIMARIES_XYZ
+		|| primaries == PRIMARIES_DCI_P3 || primaries == PRIMARIES_DISPLAY_P3;
+	if (wider_than_p3 && fits(to_p3))
+		return PRIMARIES_DISPLAY_P3;
+	return primaries;
 }
 
 Color16 GetFrameColor(const uint16_t *rgb, int width, int height, int x, int y, int radius) {
