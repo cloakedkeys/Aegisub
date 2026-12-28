@@ -59,8 +59,7 @@
 #include <libaegisub/ass/karaoke.h>
 #include <libaegisub/ass/role_colors.h>
 #include <libaegisub/ass/style_header.h>
-#include <libaegisub/hdr_picker.h>
-#include <libaegisub/of_type_adaptor.h>
+#include <libaegisub/hdr.h>
 #include <libaegisub/split.h>
 #include <libaegisub/string.h>
 
@@ -69,8 +68,6 @@
 #include <boost/range/algorithm.hpp>
 #include <boost/range/adaptor/filtered.hpp>
 #include <boost/range/adaptor/indirected.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <boost/range/adaptor/sliced.hpp>
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/regex.hpp>
 #include <boost/tokenizer.hpp>
@@ -200,12 +197,26 @@ void update_lines(const agi::Context *c, wxString const& undo_msg, Func&& f) {
 		c->textSelectionController->SetSelection(sel_start + active_sel_shift, sel_end + active_sel_shift);
 }
 
+/// Find a style using libass matching rules (last match wins, leading '*' ignored, "Default" case-insensitive)
+const AssStyle *find_effective_style(EntryList<AssStyle> const& styles, std::string_view name) {
+	const AssStyle *found = nullptr;
+	for (auto const& style : styles) {
+		if (agi::ass::IsSameStyle(style.name, name))
+			found = &style;
+	}
+	return found;
+}
+
 /// Get the style used at a block
 AssStyle const& get_style(const agi::Context *c, parsed_line const& line, int blockn) {
 	static const AssStyle default_style;
-	AssStyle const *style = c->ass->GetStyle(line.get_style(blockn));
-	if (!style) style = c->ass->GetStyle(line.line->Style);
-	return style ? *style : default_style;
+	if (auto const *style = find_effective_style(c->ass->Styles, line.get_style(blockn)))
+		return *style;
+	if (auto const *style = find_effective_style(c->ass->Styles, line.line->Style.get()))
+		return *style;
+	if (auto const *style = find_effective_style(c->ass->Styles, "Default"))
+		return *style;
+	return default_style;
 }
 
 void toggle_override_tag(const agi::Context *c, bool (AssStyle::*field), const char *tag, wxString const& undo_msg) {
@@ -227,8 +238,9 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 	// In scripts for HDR, signs have the color space of the script, but dialogue is SDR
 	using agi::ass::ColorHeader;
 	auto const transfer = agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Transfer);
+	bool const is_hdr_script = agi::ass::IsHDRTransfer(transfer);
 	std::set<const AssDialogue *> signs;
-	if (agi::ass::IsHDRTransfer(transfer)) {
+	if (is_hdr_script) {
 		// Comments could be used again later, so their colors have to be right as well
 		auto const all_signs = GetSigns(c->ass->Info, c->ass->Styles, c->ass->Events, true);
 		signs.insert(all_signs.begin(), all_signs.end());
@@ -238,7 +250,7 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 	agi::Color16 initial_color16;
 	const auto active_line = c->selectionController->GetActiveLine();
 	const int sel_start = c->textSelectionController->GetSelectionStart();
-	const int sel_end = c->textSelectionController->GetSelectionStart();
+	const int sel_end = c->textSelectionController->GetSelectionEnd();
 	const int norm_sel_start = normalize_pos(active_line->Text, sel_start);
 
 	auto const& sel = c->selectionController->GetSelectedSet();
@@ -290,17 +302,21 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 	int commit_id = -1;
 	// Colors are in the color space of the active line. The others can have another role.
 	bool const is_sign = signs.contains(active_line);
-	int const primaries = agi::ass::GetPrimariesCode(agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Primaries), transfer);
-	double const white = agi::ass::GetReferenceWhite(agi::ass::GetColorHeader(c->ass->Info, ColorHeader::ReferenceWhite));
-	agi::hdr::ColorConverter const to_hdr(1, agi::hdr::TRANSFER_SRGB, primaries, agi::ass::GetTransferCode(transfer), white);
-	agi::hdr::ColorConverter const to_sdr(primaries, agi::ass::GetTransferCode(transfer), 1, agi::hdr::TRANSFER_SRGB, white);
+	agi::hdr::ColorConverter to_hdr, to_sdr;
+	if (is_hdr_script) {
+		int const primaries = agi::ass::GetPrimariesCode(agi::ass::GetColorHeader(c->ass->Info, ColorHeader::Primaries), transfer);
+		int const transfer_code = agi::ass::GetTransferCode(transfer);
+		double const white = agi::ass::GetReferenceWhite(agi::ass::GetColorHeader(c->ass->Info, ColorHeader::ReferenceWhite));
+		to_hdr = {agi::hdr::PRIMARIES_BT709, agi::hdr::TRANSFER_SRGB, primaries, transfer_code, white};
+		to_sdr = {primaries, transfer_code, agi::hdr::PRIMARIES_BT709, agi::hdr::TRANSFER_SRGB, white};
+	}
 
 	auto set_color = [&](agi::Color16 new_color, unsigned char new_alpha) {
 		for (auto& line : lines) {
 			auto const color16 = line.is_sign == is_sign ? new_color : agi::hdr::ConvertColor(line.is_sign ? to_hdr : to_sdr, new_color);
 			auto const color = color16.ToColor(new_alpha);
 			// Don't round a color with 16 bits if only the transparency was changed
-			line.keep_color16 = line.keep_color16 && (line.is_sign ? color16 == line.color16 : agi::Color16(color) == agi::Color16(line.color));
+			line.keep_color16 = line.keep_color16 && (line.is_sign ? color16 == line.color16 : agi::SameRGB(color, line.color));
 			int shift = 0;
 			if (!line.keep_color16)
 				shift = line.parsed.set_color(channel, color, line.is_sign ? std::optional(color16) : std::nullopt, line.norm_sel_start, line.sel_start);
@@ -309,8 +325,9 @@ void show_color_picker(const agi::Context *c, agi::Color (AssStyle::*field), int
 				line.color.a = new_alpha;
 			}
 
+			line.sel_start += shift;
 			if (line.parsed.line == active_line)
-				active_shift = shift;
+				active_shift += shift;
 		}
 
 		commit_id = c->ass->Commit(_("set color"), AssFile::COMMIT_DIAG_TEXT, commit_id, sel.size() == 1 ? *sel.begin() : nullptr);
@@ -431,10 +448,10 @@ struct edit_font final : public Command {
 
 	void operator()(agi::Context *c) override {
 		const parsed_line active(c->selectionController->GetActiveLine());
-		const int insertion_point = normalize_pos(active.line->Text, c->textSelectionController->GetInsertionPoint());
+		const int sel_start_norm = normalize_pos(active.line->Text, c->textSelectionController->GetSelectionStart());
 
 		auto font_for_line = [&](parsed_line const& line) -> wxFont {
-			int pos = 0, norm_pos = insertion_point;
+			int pos = 0, norm_pos = sel_start_norm;
 			if (line.line != active.line)
 				move_pos_to_line(line.line->Text, pos, norm_pos);
 			const int blockn = line.block_at_pos(norm_pos);
@@ -1001,12 +1018,13 @@ struct edit_line_split_by_karaoke final : public validate_sel_nonempty {
 			// If there aren't at least two tags there's nothing to split
 			if (kara.size() < 2) continue;
 
+			std::string const& markers = kara.begin()->markers;
 			for (auto const& syl : kara) {
 				auto new_line = new AssDialogue(*line);
 
 				new_line->Start = syl.start_time;
 				new_line->End = syl.start_time + syl.duration;
-				new_line->Text = syl.GetText(false);
+				new_line->Text = (syl.markers.empty() ? markers : std::string()) + syl.GetText(false);
 
 				c->ass->Events.insert(c->ass->iterator_to(*line), *new_line);
 

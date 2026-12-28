@@ -142,35 +142,60 @@ namespace {
 		return typeid(const T) == typeid(*value) ? static_cast<const T *>(value) : nullptr;
 	}
 
-	/// Get all styles which can be used: the last one if several have the same name
-	std::vector<const AssStyle *> get_styles(EntryList<AssStyle> const& list)
-	{
-		std::vector<const AssStyle *> styles;
-		for (auto const& style : list) {
-			std::erase_if(styles, [&](const AssStyle *other) { return agi::ass::IsSameStyle(other->name, style.name); });
-			styles.push_back(&style);
-		}
-		return styles;
-	}
+	/// Reconciles 16-bit style color headers when a Lua script modifies 8-bit style colors.
+	/// Stores original style colors by value so unlinking AssFile::Styles cannot dangle pointers.
+	class StyleColor16Reconciler {
+		struct StyleColors {
+			std::string name;
+			std::array<agi::Color, 4> colors;
+		};
 
-	/// Most scripts only know the colors of styles with 8 bits. If one was changed, remove
-	/// the old one with 16 bits, unless the script has changed it as well.
-	/// @param old_styles Can be empty if there were no colors with 16 bits
-	bool remove_outdated_colors(std::vector<AssInfo> const& old_info, std::vector<const AssStyle *> const& old_styles, AssFile &ass)
-	{
-		static constexpr std::array colors{&AssStyle::primary, &AssStyle::secondary, &AssStyle::outline, &AssStyle::shadow};
-		if (old_styles.empty()) return false;
+		std::vector<AssInfo> old_info;
+		std::vector<StyleColors> old_styles;
+		bool has_removed_colors = false;
 
-		bool removed = false;
-		for (auto style : get_styles(ass.Styles)) {
-			auto old = std::find_if(old_styles.begin(), old_styles.end(),
-				[&](const AssStyle *other) { return agi::ass::IsSameStyle(other->name, style->name); });
-			if (old == old_styles.end()) continue;
-			for (size_t i = 0; i < colors.size(); ++i)
-				removed |= agi::ass::RemoveOutdatedColor16(old_info, ass.Info, agi::ass::color_properties[i], style->name, (*old)->*colors[i], style->*colors[i]);
+		static std::vector<StyleColors> SnapshotStyles(EntryList<AssStyle> const& list) {
+			std::vector<StyleColors> result;
+			for (auto const& style : list) {
+				std::erase_if(result, [&](StyleColors const& other) { return agi::ass::IsSameStyle(other.name, style.name); });
+				result.push_back({style.name, {style.primary, style.secondary, style.outline, style.shadow}});
+			}
+			return result;
 		}
-		return removed;
-	}
+
+	public:
+		StyleColor16Reconciler(std::vector<AssInfo> const& info, EntryList<AssStyle> const& styles) {
+			if (!agi::ass::HasColor16(info)) return;
+			old_info = info;
+			old_styles = SnapshotStyles(styles);
+		}
+
+		bool Active() const { return !old_styles.empty(); }
+		bool HasRemovedColors() const { return has_removed_colors; }
+		std::vector<AssInfo> const& OldInfo() const { return old_info; }
+
+		/// Update [Script Info] for a commit and return any additional commit flags needed
+		int Reconcile(AssFile &ass, int type) {
+			if (!Active()) return type;
+
+			// If an earlier undo point removed 16-bit headers, restoring them here also modifies [Script Info]
+			if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
+
+			bool removed = false;
+			if ((type & AssFile::COMMIT_STYLES) || has_removed_colors) {
+				for (auto const& style : SnapshotStyles(ass.Styles)) {
+					auto old = std::ranges::find_if(old_styles,
+						[&](StyleColors const& other) { return agi::ass::IsSameStyle(other.name, style.name); });
+					if (old == old_styles.end()) continue;
+					for (size_t i = 0; i < agi::ass::color_properties.size(); ++i)
+						removed |= agi::ass::RemoveOutdatedColor16(old_info, ass.Info, agi::ass::color_properties[i], style.name, old->colors[i], style.colors[i]);
+				}
+			}
+			has_removed_colors = removed;
+			if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
+			return type;
+		}
+	};
 }
 
 namespace Automation4 {
@@ -730,6 +755,7 @@ namespace Automation4 {
 			back.modification_type = modification_type;
 			back.mesage = to_wx(check_string(L, 1));
 			back.lines = lines;
+			back.script_info_copied = script_info_copied;
 			modification_type = 0;
 		}
 	}
@@ -748,23 +774,18 @@ namespace Automation4 {
 	{
 		// Most calls don't change anything, e.g. to check whether a macro can be used
 		if (!pending_commits.empty() || modification_type) {
-			// Compare with these at each undo point, as the script doesn't notice removed colors
-			auto const old_info = ass->Info;
-			auto const old_styles = agi::ass::HasColor16(old_info) ? get_styles(ass->Styles) : std::vector<const AssStyle *>();
-			bool has_removed_colors = false;
+			StyleColor16Reconciler reconciler(ass->Info, ass->Styles);
 
 			/// @return Type of the commit for these changes
-			auto apply_lines = [&](std::vector<AssEntry *> const& lines, int type) {
-				// Lines of the script info section are null until the script changes one of
-				// them, which could also be after this undo point. Then the old ones stay.
-				if (std::find(lines.begin(), lines.end(), nullptr) == lines.end())
+			auto apply_lines = [&](std::vector<AssEntry *> const& commit_lines, int type, bool info_copied) {
+				if (info_copied)
 					ass->Info.clear();
-				else
-					ass->Info = old_info;
+				else if (reconciler.HasRemovedColors())
+					ass->Info = reconciler.OldInfo();
 				ass->Styles.clear();
 				ass->Events.clear();
 
-				for (auto line : lines) {
+				for (auto line : commit_lines) {
 					if (!line) continue;
 					switch (line->Group()) {
 						case AssEntryGroup::INFO:     ass->Info.push_back(*static_cast<AssInfo *>(line)); break;
@@ -774,21 +795,17 @@ namespace Automation4 {
 					}
 				}
 
-				// They could also be back again, if the script restored a style
-				if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
-				has_removed_colors = remove_outdated_colors(old_info, old_styles, *ass);
-				if (has_removed_colors) type |= AssFile::COMMIT_SCRIPTINFO;
-				return type;
+				return reconciler.Reconcile(*ass, type);
 			};
 			// Apply any pending commits
 			for (auto const& pc : pending_commits) {
-				int const type = apply_lines(pc.lines, pc.modification_type);
+				int const type = apply_lines(pc.lines, pc.modification_type, pc.script_info_copied);
 				ass->Commit(pc.mesage, type);
 			}
 
 			// Commit any changes after the last undo point was set
 			if (modification_type)
-				modification_type = apply_lines(lines, modification_type);
+				modification_type = apply_lines(lines, modification_type, script_info_copied);
 			if (modification_type && can_set_undo && !undo_description.empty())
 				ass->Commit(undo_description, modification_type);
 		}

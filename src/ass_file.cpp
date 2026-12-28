@@ -27,7 +27,6 @@
 #include "include/aegisub/context.h"
 
 #include <libaegisub/ass/color_header.h>
-#include <libaegisub/split.h>
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
