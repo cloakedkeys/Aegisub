@@ -44,9 +44,9 @@
 #include "utils.h"
 
 #include <libaegisub/ass/time.h>
+#include <libaegisub/string.h>
 
 #include <algorithm>
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <wx/log.h>
 
@@ -81,14 +81,14 @@ void VideoController::OnFileOpen() {
 }
 
 bool VideoController::IsGroupVisible(std::string_view group) const {
-	return std::none_of(hidden_groups.begin(), hidden_groups.end(),
-		[&](std::string const& hidden) { return boost::iequals(hidden, group); });
+	return std::ranges::none_of(hidden_groups,
+		[&](std::string const& hidden) { return agi::AsciiIEquals(hidden, group); });
 }
 
 void VideoController::SetGroupVisible(std::string const& group, bool visible) {
 	if (visible == IsGroupVisible(group)) return;
 	if (visible)
-		std::erase_if(hidden_groups, [&](std::string const& hidden) { return boost::iequals(hidden, group); });
+		std::erase_if(hidden_groups, [&](std::string const& hidden) { return agi::AsciiIEquals(hidden, group); });
 	else
 		hidden_groups.push_back(group);
 	if (provider)
@@ -97,6 +97,11 @@ void VideoController::SetGroupVisible(std::string const& group, bool visible) {
 
 void VideoController::OnSubtitlesCommit(int type, const AssDialogue *changed) {
 	if (!provider) return;
+
+	if (type == AssFile::COMMIT_NEW && !hidden_groups.empty()) {
+		hidden_groups.clear();
+		provider->SetHiddenGroups({});
+	}
 
 	if ((type & AssFile::COMMIT_SCRIPTINFO) || type == AssFile::COMMIT_NEW) {
 		auto new_matrix = context->ass->GetYCbCrMatrix();

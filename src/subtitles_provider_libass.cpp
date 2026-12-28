@@ -49,7 +49,6 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
-#include <mutex>
 
 #include <wx/intl.h>
 #include <wx/thread.h>
@@ -106,7 +105,7 @@ class LibassSubtitlesProvider final : public SubtitlesProvider {
 	} colors;
 	agi::hdr::ColorConverter script_converter, font_converter;
 
-	void SetColors(Colors const& new_colors);
+	void SetColors(ASS_Renderer *r, Colors const& new_colors);
 	void ConvertColor(float rgb[3], ASS_ColorSource source, ASS_RegionRole role) const;
 	/// Draw signs before tone mapping, and dialogue after it
 	void DrawOnHDR(VideoFrame &frame, const ASS_Region *regions);
@@ -134,7 +133,7 @@ class LibassSubtitlesProvider final : public SubtitlesProvider {
 			block();
 		else
 			agi::dispatch::Main().Sync(block);
-		return shared->renderer;
+		return shared->ready ? shared->renderer : nullptr;
 	}
 
 public:
@@ -142,7 +141,10 @@ public:
 	~LibassSubtitlesProvider();
 
 	void LoadSubtitles(const char *data, size_t len) override {
-		if (ass_track) ass_free_track(ass_track);
+		if (ass_track) {
+			ass_free_track(ass_track);
+			ass_track = nullptr;
+		}
 		ass_track = ass_read_memory(library, const_cast<char *>(data), len, nullptr);
 		if (!ass_track) throw agi::InternalError("libass failed to load subtitles.");
 		ass_track_set_feature(ass_track, ASS_FEATURE_COLOR_GLYPHS, 1);
@@ -162,6 +164,7 @@ public:
 
 	void DrawSubtitles(VideoFrame &dst, double time) override;
 	bool SupportsHDR() const override { return true; }
+	bool SupportsGroups() const override { return true; }
 
 	void Reinitialize() override {
 		// No need to reinit if we're not even done with the initial init
@@ -193,6 +196,8 @@ LibassSubtitlesProvider::LibassSubtitlesProvider(agi::BackgroundRunner *br)
 }
 
 LibassSubtitlesProvider::~LibassSubtitlesProvider() {
+	// Compositor must be freed before shared frees the ASS_Renderer
+	compositor.reset();
 	if (ass_track) ass_free_track(ass_track);
 }
 
@@ -201,13 +206,14 @@ bool IsHDRScript(const ASS_Track *track) {
 }
 
 int GetScriptPrimaries(const ASS_Track *track) {
+	using namespace agi::hdr;
 	switch (track->ColorPrimaries) {
-		case ASS_PRIMARIES_BT709:      return 1;
-		case ASS_PRIMARIES_BT2020:     return 9;
-		case ASS_PRIMARIES_DISPLAY_P3: return 12;
-		case ASS_PRIMARIES_BT601_525:  return 6;
-		case ASS_PRIMARIES_BT601_625:  return 5;
-		default:                       return IsHDRScript(track) ? 9 : 1;
+		case ASS_PRIMARIES_BT709:      return PRIMARIES_BT709;
+		case ASS_PRIMARIES_BT2020:     return PRIMARIES_BT2020;
+		case ASS_PRIMARIES_DISPLAY_P3: return PRIMARIES_DISPLAY_P3;
+		case ASS_PRIMARIES_BT601_525:  return PRIMARIES_BT601_525;
+		case ASS_PRIMARIES_BT601_625:  return PRIMARIES_BT601_625;
+		default:                       return IsHDRScript(track) ? PRIMARIES_BT2020 : PRIMARIES_BT709;
 	}
 }
 
@@ -229,35 +235,38 @@ void Blend(VideoFrame &frame, const ASS_Region *region) {
 			int const row = frame.flipped ? frame.height - 1 - region->dst_y - y : region->dst_y + y;
 			auto dst = &frame.data[size_t(row) * frame.pitch + size_t(region->dst_x) * 4];
 			for (int x = 0; x < region->w; ++x, src += 4, dst += 4) {
-				int const transparency = 255 - src[3];
+				uint8_t const alpha = src[3];
+				if (alpha == 0) continue;
+				if (alpha == 255) {
+					dst[0] = src[0];
+					dst[1] = src[1];
+					dst[2] = src[2];
+					dst[3] = 0;
+					continue;
+				}
+				int const transparency = 255 - alpha;
 				for (int i = 0; i < 3; ++i)
-					dst[i] = src[i] + (dst[i] * transparency + 127) / 255;
+					dst[i] = static_cast<uint8_t>(std::min<int>(src[i] + (dst[i] * transparency + 127) / 255, 255));
 				dst[3] = 0;
 			}
 		}
 	}
 }
 
-void LibassSubtitlesProvider::SetColors(Colors const& new_colors) {
+void LibassSubtitlesProvider::SetColors(ASS_Renderer *r, Colors const& new_colors) {
 	if (compositor && new_colors == colors) return;
 
 	if (!compositor || new_colors.signs_in_hdr != colors.signs_in_hdr)
-		compositor.reset(ass_compositor_new(renderer(), new_colors.signs_in_hdr ? ASS_PIXFMT_RGBA16 : ASS_PIXFMT_BGRA8));
+		compositor.reset(ass_compositor_new(r, new_colors.signs_in_hdr ? ASS_PIXFMT_RGBA16 : ASS_PIXFMT_BGRA8));
 	if (!compositor) throw agi::InternalError("Failed to create a compositor");
 	colors = new_colors;
 
-	int const srgb = agi::hdr::TRANSFER_SRGB;
-	int primaries = colors.video_primaries, transfer = srgb;
-	if (colors.signs_in_hdr) {
-		if (!agi::hdr::IsKnownPrimaries(primaries))
-			primaries = 9;
-		transfer = colors.video_transfer;
-	}
-	// HDR video already is sRGB after tone mapping
-	else if (colors.is_hdr_video || !agi::hdr::IsKnownPrimaries(primaries))
-		primaries = 1;
+	using namespace agi::hdr;
+	int const primaries = colors.signs_in_hdr ? colors.video_primaries
+		: colors.is_hdr_video ? PRIMARIES_BT709 : colors.video_primaries;
+	int const transfer = colors.signs_in_hdr ? colors.video_transfer : TRANSFER_SRGB;
 
-	font_converter = {1, srgb, primaries, transfer, colors.white};
+	font_converter = {PRIMARIES_BT709, TRANSFER_SRGB, primaries, transfer, colors.white};
 	if (!colors.is_hdr_video && IsHDRScript(ass_track))
 		// Signs are converted to sRGB first
 		script_converter = font_converter;
@@ -303,17 +312,25 @@ void LibassSubtitlesProvider::DrawOnHDR(VideoFrame &frame, const ASS_Region *reg
 	dialogue_layer.Draw(frame.data.data(), frame.pitch);
 }
 
-void LibassSubtitlesProvider::DrawSubtitles(VideoFrame &frame,double time) {
-	ass_set_frame_size(renderer(), frame.width, frame.height);
+void LibassSubtitlesProvider::DrawSubtitles(VideoFrame &frame, double time) {
+	auto *r = renderer();
+	if (!r || !ass_track) {
+		ToneMap(frame);
+		return;
+	}
+
+	ass_set_frame_size(r, frame.width, frame.height);
 	// Note: this relies on Aegisub always rendering at video storage res
-	ass_set_storage_size(renderer(), frame.width, frame.height);
+	ass_set_storage_size(r, frame.width, frame.height);
 
 	bool const is_hdr_video = !frame.hdr.empty();
-	SetColors({
-		is_hdr_video && IsHDRScript(ass_track), is_hdr_video,
-		frame.color.primaries, frame.color.transfer,
+	bool const signs_in_hdr = is_hdr_video && IsHDRScript(ass_track);
+	SetColors(r, {
+		signs_in_hdr, is_hdr_video,
+		agi::hdr::ResolvePrimaries(frame.color.primaries, signs_in_hdr), frame.color.transfer,
 		GetScriptPrimaries(ass_track), GetScriptTransfer(ass_track), ass_track->ColorMatch,
-		ass_track->ReferenceWhite > 0 ? std::max(ass_track->ReferenceWhite, 1.) : 203, ass_track->PeakLuminance
+		ass_track->ReferenceWhite > 0 ? std::max(ass_track->ReferenceWhite, 1.) : agi::hdr::DEFAULT_REFERENCE_WHITE,
+		signs_in_hdr ? 0. : ass_track->PeakLuminance
 	});
 
 	// Add 1e-6 to guard against floating point imprecision errors on int -> float -> *1000 -> int round trips

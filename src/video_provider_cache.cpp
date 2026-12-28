@@ -55,7 +55,8 @@ public:
 	void GetFrame(int n, VideoFrame &frame) override;
 
 	void SetColorSpace(agi::ycbcr::Header m) override {
-		cache.clear();
+		if (!master->GetColorInfo().IsSupported())
+			cache.clear();
 		return master->SetColorSpace(m);
 	}
 

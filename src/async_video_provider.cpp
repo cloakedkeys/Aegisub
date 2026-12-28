@@ -109,12 +109,17 @@ VideoFrame AsyncVideoProvider::GetSubtitles(double time) {
 	// To do this, draw the subtitles once on a black frame and once on a white frame
 	// and solve for the color and alpha.
 	VideoFrame frame_black = GetBlankFrame(false);
-	if (!subs) return frame_black;
 	VideoFrame frame_white = GetBlankFrame(true);
-
-	subs_provider->LoadSubtitles(subs.get());
-	subs_provider->DrawSubtitles(frame_black, time / 1000.);
-	subs_provider->DrawSubtitles(frame_white, time / 1000.);
+	bool drawn = false;
+	worker->Sync([&] {
+		if (!subs || !subs_provider) return;
+		subs_provider->LoadSubtitles(subs.get());
+		single_frame = SUBS_FILE_ALREADY_LOADED;
+		subs_provider->DrawSubtitles(frame_black, time / 1000.);
+		subs_provider->DrawSubtitles(frame_white, time / 1000.);
+		drawn = true;
+	});
+	if (!drawn) return frame_black;
 
 	using namespace boost::gil;
 	auto blackview = interleaved_view(frame_black.width, frame_black.height, (bgra8_pixel_t*) frame_black.data.data(), frame_black.width * 4);
@@ -289,12 +294,18 @@ VideoFrame AsyncVideoProvider::GetSourceFrame(int frame) {
 	return result;
 }
 
+bool AsyncVideoProvider::SupportsGroups() const {
+	return subs_provider && subs_provider->SupportsGroups();
+}
+
 void AsyncVideoProvider::SetHiddenGroups(std::vector<std::string> groups) {
+	if (!SupportsGroups()) return;
 	uint_fast32_t req_version = ++version;
 
 	worker->Async([=, this, groups = std::move(groups)]{
 		if (!subs_provider) return;
 		subs_provider->SetHiddenGroups(groups);
+		last_rendered = -1;
 		// The lines are the same, so it has to be drawn in any case
 		if (subs) ProcAsync(req_version, false);
 	});
@@ -303,6 +314,7 @@ void AsyncVideoProvider::SetHiddenGroups(std::vector<std::string> groups) {
 void AsyncVideoProvider::SetColorSpace(agi::ycbcr::Header matrix) {
 	worker->Async([this, matrix]() {
 		source_provider->SetColorSpace(matrix);
+		last_rendered = -1;
 	});
 }
 

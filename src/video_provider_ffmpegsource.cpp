@@ -53,18 +53,19 @@ namespace ycbcr = agi::ycbcr;
 
 namespace {
 bool IsHDRFrame(const FFMS_Frame *frame) {
+	using namespace agi::hdr;
 	switch (frame->TransferCharateristics) {
-		case 16:	// SMPTE ST 2084 (PQ)
-		case 18:	// ARIB_STD_B67 (HLG)
+		case TRANSFER_PQ:	// SMPTE ST 2084 (PQ)
+		case TRANSFER_HLG:	// ARIB_STD_B67 (HLG)
 			return true;
 		default:
 			break;
 	}
 
 	switch (frame->ColorPrimaries) {
-		case 9:		// BT.2020
-		case 11:	// SMPTE ST 431-2 (2011) (DCI P3)
-		case 12:	// SMPTE ST 432-1 (2010) (Display P3)
+		case PRIMARIES_BT2020:		// BT.2020
+		case PRIMARIES_DCI_P3:		// SMPTE ST 431-2 (2011) (DCI P3)
+		case PRIMARIES_DISPLAY_P3:	// SMPTE ST 432-1 (2010) (Display P3)
 			return true;
 		default:
 			break;
@@ -84,15 +85,19 @@ struct HDRFormat {
 	int depth;
 	bool half_width, half_height, is_rgb;
 };
-const HDRFormat hdr_formats[] = {
+constexpr HDRFormat hdr_formats[] = {
 	{"yuv420p10le", 10, true, true, false},
 	{"yuv422p10le", 10, true, false, false},
 	{"yuv444p10le", 10, false, false, false},
 	{"yuv420p12le", 12, true, true, false},
 	{"yuv422p12le", 12, true, false, false},
 	{"yuv444p12le", 12, false, false, false},
+	{"yuv420p16le", 16, true, true, false},
+	{"yuv422p16le", 16, true, false, false},
+	{"yuv444p16le", 16, false, false, false},
 	{"gbrp10le", 10, false, false, true},
 	{"gbrp12le", 12, false, false, true},
+	{"gbrp16le", 16, false, false, true},
 };
 
 agi::hdr::ColorInfo GetColorInfo(const FFMS_Frame *frame) {
@@ -128,6 +133,7 @@ class FFmpegSourceVideoProvider final : public VideoProvider, FFmpegSourceProvid
 	/// Is the video converted to 16-bit RGB instead of 8 bits? This also means that
 	/// the matrix of the script isn't used for the video.
 	bool Use16Bits = false;
+	std::vector<std::pair<int, HDRFormat const*>> HDRFormats;
 
 	/// Flip and rotate the pixels as requested by the file. This can also change
 	/// the size of the frame.
@@ -305,8 +311,16 @@ void FFmpegSourceVideoProvider::LoadVideo(agi::fs::path const& filename, ycbcr::
 	SetColorSpace(colormatrix);
 
 	std::vector<int> TargetFormats;
-	if (Use16Bits)
-		for (auto const& format : hdr_formats) TargetFormats.push_back(FFMS_GetPixFmt(format.name));
+	HDRFormats.clear();
+	if (Use16Bits) {
+		for (auto const& format : hdr_formats) {
+			int const id = FFMS_GetPixFmt(format.name);
+			if (id != -1) {
+				TargetFormats.push_back(id);
+				HDRFormats.emplace_back(id, &format);
+			}
+		}
+	}
 	else
 		TargetFormats.push_back(FFMS_GetPixFmt("bgra"));
 	TargetFormats.push_back(-1);
@@ -408,10 +422,11 @@ void FFmpegSourceVideoProvider::GetFrame(int n, VideoFrame &out) {
 		// The buffer can still have an old frame, which would also be cached
 		out.data.clear();
 
-		auto format = std::find_if(std::begin(hdr_formats), std::end(hdr_formats),
-			[&](HDRFormat const& f) { return FFMS_GetPixFmt(f.name) == frame->ConvertedPixelFormat; });
-		if (format == std::end(hdr_formats))
+		auto it = std::ranges::find_if(HDRFormats,
+			[&](auto const& entry) { return entry.first == frame->ConvertedPixelFormat; });
+		if (it == HDRFormats.end())
 			throw VideoDecodeError("Unexpected pixel format of HDR video");
+		auto const *format = it->second;
 
 		agi::hdr::Planes planes{{}, {}, Width, Height, format->depth, format->half_width, format->half_height, frame->ChromaLocation};
 		for (int i = 0; i < 3; ++i) {
